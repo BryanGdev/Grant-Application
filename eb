@@ -1,0 +1,16 @@
+#!/bin/bash
+# EB CLI wrapper for Git Bash
+# This allows 'eb' command to work in Git Bash by calling the Python installation
+
+# Windows path to Python EB CLI
+EB_EXE="/c/Users/bryan/AppData/Roaming/Python/Python314/Scripts/eb.exe"
+
+# Check if the EB executable exists
+if [ ! -f "$EB_EXE" ]; then
+    echo "Error: EB CLI not found at $EB_EXE"
+    echo "Install with: pip install awsebcli"
+    exit 1
+fi
+
+# Run EB with all arguments
+"$EB_EXE" "$@"
