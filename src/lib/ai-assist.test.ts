@@ -25,10 +25,18 @@ describe("AI assist contracts", () => {
     expect(ProposalAssistResultSchema.safeParse({ draft: "Draft narrative", factReferences: ["mission"] }).success).toBe(false);
   });
 
+  it("rejects planner terms that the live search cannot accept instead of truncating them", () => {
+    const result = { searchQuery: "youth mentoring", geography: "", fundingMin: null, fundingMax: null, deadlineDays: null, categories: [], funderTypes: [], rationale: "", uncertainties: [] };
+    expect(SearchAssistResultSchema.safeParse({ ...result, searchQuery: "x".repeat(200) }).success).toBe(true);
+    expect(SearchAssistResultSchema.safeParse({ ...result, searchQuery: "x".repeat(201) }).success).toBe(false);
+    expect(SearchAssistResultSchema.safeParse({ ...result, searchQuery: "ab" }).success).toBe(false);
+    expect(SearchAssistResultSchema.safeParse({ ...result, categories: ["x".repeat(81)] }).success).toBe(false);
+  });
+
   it("maps provider quota and credential errors without exposing provider response details", () => {
     expect(providerFailure(429).status).toBe(503);
     expect(providerFailure(429).error).toContain("usage quota");
-    expect(providerFailure(401).error).toContain("AI_API_KEY");
+    expect(providerFailure(401).error).toContain("Bedrock");
     expect(providerFailure(500).status).toBe(502);
   });
 });

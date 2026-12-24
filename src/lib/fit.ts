@@ -124,7 +124,7 @@ export function scoreFit(profile: OrganizationContext, detail: GrantDetail, toda
   }
   components.push({ key: "deadline", label: "Deadline feasibility", weight: 10, score: deadlineScore, note: deadlineNote });
 
-  const required = [profile.legalName, profile.organizationType, profile.taxStatus, profile.mission, profile.programs, profile.populations, profile.geography, profile.annualBudget, profile.fundingRange];
+  const required = [profile.legalName, profile.organizationType, profile.taxStatus || profile.entityKind, profile.mission, profile.programs, profile.populations, profile.geography, profile.annualBudget || profile.annualRevenue, profile.fundingRange];
   const readiness = Math.round((required.filter((value) => value.trim()).length / required.length) * 100);
   components.push({ key: "readiness", label: "Profile readiness", weight: 5, score: readiness, note: `${readiness}% of core profile fields complete.` });
 

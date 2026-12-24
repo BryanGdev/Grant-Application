@@ -14,7 +14,7 @@ export const CandidateSchema = z.object({
   summary: z.string().trim().max(500).default(""),
   deadline: z.string().trim().max(60).nullable().default(null),
 });
-const CandidatesSchema = z.object({ candidates: z.array(CandidateSchema).max(15) });
+const CandidatesSchema = z.object({ candidates: z.array(CandidateSchema).max(20) });
 
 export type Candidate = z.infer<typeof CandidateSchema>;
 export type VerifiedOpportunity = {
@@ -69,17 +69,26 @@ export function pageMentionsFunder(page: { text: string; title: string }, funder
   return tokens.length > 0 && tokens.filter((token) => haystack.includes(token)).length / tokens.length >= 0.6;
 }
 
-function buildPrompt(profile: OrganizationContext, query: string) {
+export function isPastDeadline(text: string | null, now: Date): boolean {
+  if (!text) return false;
+  const parsed = Date.parse(text);
+  if (!Number.isNaN(parsed)) return parsed < now.getTime() - 86_400_000;
+  const years = [...text.matchAll(/\b(19|20)\d{2}\b/g)].map((match) => Number(match[0]));
+  return years.length > 0 && Math.max(...years) < now.getFullYear();
+}
+
+function buildPrompt(profile: OrganizationContext, query: string, today: string) {
   const facts = organizationContextLines(profile).join("\n") || "No profile facts provided.";
   return {
     instructions: [
-      "You research funding for a nonprofit. Search the web for real, currently active funding sources.",
-      "Prioritize community-based funding close to the organization: community foundations, local and regional foundations, united ways, local donors and giving circles, corporate giving programs with a local presence, and state or local grants.",
+      `Today's date is ${today}. You research funding for a nonprofit that wants to RECEIVE money. Search the web for real funding sources that are open now or recur every year.`,
+      "Never include a grant, program or deadline that has already passed or whose page is about a past year's cycle; if the current cycle is closed and the next one is not announced, skip it.",
+      "Prioritize funding close to the organization: community foundations, local and regional foundations, united ways, giving circles, corporate giving programs with a local presence, and state or local grants. Also include national and federal programs that fit the stated focus.",
       "Only include a source if you found it on a real web page and can give the exact URL of the page that describes who may apply. Never guess a URL.",
       "Do not include sources that clearly restrict applicants by geography, population, organization type, or size in a way the organization does not meet.",
-      "Reply with only one JSON object: {\"candidates\":[{\"name\":string,\"funder\":string,\"url\":string,\"type\":\"grant|community_fund|donor_program|corporate_giving|scholarship|other\",\"summary\":string,\"deadline\":string|null}]} with at most 12 candidates.",
+      "Reply with only one JSON object: {\"candidates\":[{\"name\":string,\"funder\":string,\"url\":string,\"type\":\"grant|community_fund|donor_program|corporate_giving|scholarship|other\",\"summary\":string,\"deadline\":string|null}]} with up to 15 candidates, using the exact deadline text from the page or null if rolling or unknown.",
     ].join(" "),
-    prompt: `Organization facts:\n${facts}\n\nWhat the team is looking for: ${query}\n\nFind funding this organization could realistically apply to in its own area.`,
+    prompt: `Organization facts:\n${facts}\n\nWhat the team is looking for: ${query}\n\nFind as many funding sources as you can that this organization could realistically apply to now.`,
   };
 }
 
@@ -100,8 +109,11 @@ export async function researchOpportunities(
   query: string,
   deps: { fetchPage: PageFetcher; now?: () => Date },
 ): Promise<ResearchResult> {
-  const { instructions, prompt } = buildPrompt(profile, query);
+  const now = deps.now?.() ?? new Date();
+  const { instructions, prompt } = buildPrompt(profile, query, now.toISOString().slice(0, 10));
   const cited = new Set<string>();
+  // Providers whose citation lists are incomplete (Nova grounding) are still held to page-fetch and funder-name checks.
+  const citationOptional = new Set<string>();
   const candidates = new Map<string, Candidate>();
 
   for (const provider of providers) {
@@ -112,6 +124,7 @@ export async function researchOpportunities(
     for (const candidate of parsed.data.candidates) {
       const key = normalizeUrl(candidate.url);
       if (key && !candidates.has(key)) candidates.set(key, candidate);
+      if (key && provider.requiresCitation === false) citationOptional.add(key);
     }
   }
 
@@ -122,9 +135,10 @@ export async function researchOpportunities(
   const mission = `${profile.mission} ${profile.programs}`.trim();
   const profileTerms = keyTerms(mission, 16);
 
-  const entries = [...candidates.entries()].slice(0, 12);
+  const entries = [...candidates.entries()].slice(0, 15);
   const checked = await mapLimited(entries, 4, async ([key, candidate]) => {
-    if (!cited.has(key)) return { reject: "source was not cited by the search" } as const;
+    if (isPastDeadline(candidate.deadline, now)) return { reject: "deadline passed" } as const;
+    if (!cited.has(key) && !citationOptional.has(key)) return { reject: "source was not cited by the search" } as const;
     const page = await deps.fetchPage(candidate.url);
     if (!page) return { reject: "page could not be opened" } as const;
     if (!pageMentionsFunder(page, candidate.funder)) return { reject: "page does not mention the funder" } as const;

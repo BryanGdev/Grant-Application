@@ -50,3 +50,6 @@ export function statesIn(text: string): string[] {
   const found = US_STATES.filter((state) => state !== "West Virginia" && new RegExp(`\\b${state}\\b`, "i").test(cleaned));
   return /West Virginia/i.test(text) ? [...found, "West Virginia"] : found;
 }
+
+export const FUNDING_NEEDS = ["Program costs", "Staffing", "Operating", "Equipment", "Capital", "Research & evaluation", "Unrestricted"] as const;
+

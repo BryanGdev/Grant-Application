@@ -21,6 +21,9 @@
 - Provider abstraction (`src/lib/llm.ts`): an OpenAI-compatible adapter today; other vendors are added as one adapter each and are picked up automatically by the review board and workflows. Calls, tokens, and providers used are reported per request.
 - Pipeline tracker: stages from prospect to decision, deadline list, CSV export, and stats with stated denominators. Moving to submitted, awarded, or a later decline requires recorded evidence; awards require the awarded amount; only evidence-backed awards count as funding.
 - Profile readiness levels (Bronze to Platinum) based on completeness of self-reported fields; these are not verification.
+- Business support: organization kind (nonprofit or business), business details (industry, stage, business model, annual revenue, funding types, check size, ownership/certification), business-aware eligibility rules, and business fields in AI context.
+- Funding search for all organizations: paste a website URL to get AI profile suggestions from the public page (`POST /api/business/website`), then run web-research agents for grants, investors/funders, and similar funded companies (`POST /api/business/funding`). Cited pages are fetched and checked; grant eligibility uses the deterministic criteria engine; results can be added to the pipeline.
+- `matching.ts` now matches its scoring test (confirmed eligibility lifts the score, uncertain or ineligible status reduces it).
 
 ## Demo or incomplete
 
@@ -42,7 +45,7 @@
 
 - Retrieval/vector search, document storage/OCR, persistent editing/versioning, background workers, email/calendar, billing, super-admin controls, external submission, verified receipts, and award-status integration.
 - Additional LLM adapters (Anthropic, Google, and others), multi-provider open-web grant discovery, email grant alerts and weekly digests, named prospect lists, and a public data API.
-- Features that depend on proprietary or licensed data and are not available here: foundation profiles with 990 financials and key contacts, historical grants and competitive intelligence, IRS BMF, Pub 78, revocation and OFAC compliance checks, and state, foundation, and international grant sources beyond Grants.gov.
+- Features that depend on proprietary or licensed data and are not available here: foundation profiles with 990 financials and key contacts, historical grants and competitive intelligence, IRS BMF, Pub 78, revocation and OFAC compliance checks, state, foundation, and international grant sources beyond Grants.gov, and licensed investor databases (Crunchbase, PitchBook, AngelList). Investor and similar-company results come from AI web research over public pages and are leads, not licensed records.
 - Production migration runner, secret-manager integration, operational monitoring, backup/recovery verification, and CI/CD deployment.
 
 ## External setup needed
@@ -60,4 +63,4 @@
 - **Community funder prospects** (`src/lib/funders.ts`): community foundations, United Ways and foundations from IRS 990 data via ProPublica, ranked local first. These are prospects, not open opportunities; guidelines are not known.
 - **AI web research** (`src/lib/research.ts`, `src/lib/safe-fetch.ts`): the model only finds candidate pages. Eligibility is decided by code from the fetched page text; uncited, unreachable or mismatched pages are rejected. Fetching is SSRF-safe (https only, private IPs blocked, size cap). Not yet tested against a live model because the provider account has no funds.
 - **Route**: `POST /api/grants/community` with `sources` of `funders` and/or `web`; per-source errors are returned in `errors`.
-- **Limits**: keyword-based relevance, no Candid or Foundation Directory data, pipeline/profile data is session-only, `matching.ts` remains empty so `npm run build` fails.
+- **Business funding limitations**: investor and peer research uses AI web search plus page checks, not licensed databases. Check sizes, rounds, and amounts are AI-reported and need confirmation. Website profile extraction needs an AI provider and `DEMO_AI_ENABLED=true` for demo use. Keyword-based relevance, no Candid or Foundation Directory data, and pipeline/profile data is session-only.

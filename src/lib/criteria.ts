@@ -1,4 +1,4 @@
-import type { OrganizationContext } from "./ai-assist";
+import { isBusinessProfile, type OrganizationContext } from "./ai-assist";
 import { POPULATION_GROUPS, scopeRank, statesIn, type PopulationGroupId } from "./profile-options";
 
 export type CheckStatus = "met" | "unmet" | "unknown";
@@ -49,13 +49,17 @@ const FLAGS: [string, RegExp][] = [
   ["nonprofit", /(nonprofit|non-profit|501\(c\)|charitable|community[- ]based|faith[- ]based|civic organizations?)/i],
 ];
 
-function flagStatus(flag: string, segment: string, profile: OrganizationContext): { status: CheckStatus; why: string } {
+function flagStatus(flag: string, segment: string, profile: OrganizationContext, flags: string[]): { status: CheckStatus; why: string } {
   const type = profile.organizationType.toLowerCase();
+  const business = isBusinessProfile(profile);
   const rank = scopeRank(profile.serviceScope);
   const needScope = (ok: boolean, label: string) => (!profile.serviceScope ? { status: "unknown" as const, why: `Your service scope is not set, so ${label} cannot be confirmed.` } : ok ? { status: "met" as const, why: `Your service scope satisfies ${label}.` } : { status: "unmet" as const, why: `This requires ${label}, but your service area is narrower.` });
   switch (flag) {
     case "government": return { status: "unmet", why: "Limited to government entities." };
-    case "forProfit": return { status: "unmet", why: "Limited to for-profit businesses." };
+    case "forProfit":
+      if (business) return { status: "met", why: "For-profit businesses are eligible." };
+      if (flags.includes("nonprofit")) return { status: "met", why: "Both for-profit and nonprofit organizations are listed as eligible." };
+      return { status: "unmet", why: "Limited to for-profit businesses." };
     case "individual": return { status: "unmet", why: "Limited to individuals." };
     case "tribal": return !type ? { status: "unknown", why: "Organization type is not set." } : type.includes("tribal") ? { status: "met", why: "You are a tribal organization." } : { status: "unmet", why: "Limited to tribal organizations." };
     case "higherEd":
@@ -64,6 +68,10 @@ function flagStatus(flag: string, segment: string, profile: OrganizationContext)
     case "statewide": return needScope(rank >= 5, "statewide reach");
     case "regional": return needScope(rank >= 4, "regional reach");
     default: {
+      if (business) {
+        if (flags.includes("forProfit")) return { status: "met", why: "Both for-profit and nonprofit organizations are listed as eligible." };
+        return { status: "unmet", why: "Limited to nonprofit organizations." };
+      }
       if (/\b(do|does) not have\b/i.test(segment)) return type ? { status: "met", why: "Nonprofits without 501(c)(3) status are eligible." } : { status: "unknown", why: "Organization type is not set." };
       const needs501 = /501\(c\)\(3\)/i.test(segment);
       if (profile.taxStatus === "Not tax-exempt") return needs501 ? { status: "unmet", why: "Requires 501(c)(3) status, but your profile says you are not tax-exempt." } : { status: "unknown", why: "Tax-exempt status is not confirmed." };
@@ -79,7 +87,7 @@ function applicantChecks(eligibilityText: string, profile: OrganizationContext):
   for (const segment of segments(eligibilityText)) {
     const flags = FLAGS.filter(([, pattern]) => pattern.test(segment.replace(/,?\s*(?:other than|excluding|except)\s+[^;]*/gi, ""))).map(([flag]) => flag);
     if (!flags.length) continue;
-    const results = flags.map((flag) => flagStatus(flag, segment, profile));
+    const results = flags.map((flag) => flagStatus(flag, segment, profile, flags));
     const status: CheckStatus = results.some((r) => r.status === "unmet") ? "unmet" : results.some((r) => r.status === "unknown") ? "unknown" : "met";
     const why = (results.find((r) => r.status === status) ?? results[0]).why;
     if (/\b(must|shall|required|only|exclusively)\b/i.test(segment)) {
@@ -168,7 +176,7 @@ function populationChecks(source: CriteriaSource, profile: OrganizationContext):
 
 function budgetChecks(text: string, profile: OrganizationContext): Check[] {
   const checks: Check[] = [];
-  const ours = Number(profile.annualBudget.replace(/[^0-9.]/g, "")) || null;
+  const ours = Number((profile.annualBudget || profile.annualRevenue).replace(/[^0-9.]/g, "")) || null;
   for (const sentence of sentences(text)) {
     if (!/\b(annual|operating)\b[^.]{0,30}\b(budget|revenue|expenses?)\b/i.test(sentence)) continue;
     const min = sentence.match(/(?:at least|minimum of|no less than|more than|greater than|exceed\w*|over|above)\s+\$?\s*([\d,.]+)\s*(million|thousand|m|k)?\b/i);
@@ -220,7 +228,7 @@ export function qualify(profile: OrganizationContext, source: CriteriaSource, to
   return { status, checks };
 }
 
-const GAP_LABELS: Record<CheckKind, string> = { applicant: "organization type, service scope, and tax-exempt status", geography: "states and counties you serve", population: "groups you serve", budget: "annual operating budget", age: "year established", tax: "tax-exempt status" };
+const GAP_LABELS: Record<CheckKind, string> = { applicant: "organization or business type, service scope, and tax status", geography: "states and counties you serve", population: "groups you serve", budget: "annual budget or revenue", age: "year established", tax: "tax-exempt status or business registration" };
 
 export function profileGaps(qualifications: Qualification[]): string[] {
   const kinds = new Set(qualifications.flatMap((item) => item.checks.filter((check) => check.status === "unknown" && check.needs !== "listing").map((check) => check.kind)));

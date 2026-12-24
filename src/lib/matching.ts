@@ -14,7 +14,7 @@ export interface ScoringOutput {
 }
 
 export function scoreOpportunity(input: ScoringInput): ScoringOutput {
-  let baseScore =
+  const baseScore =
     (input.missionFit +
       input.geographyFit +
       input.fundingFit +
@@ -23,18 +23,8 @@ export function scoreOpportunity(input: ScoringInput): ScoringOutput {
       input.readiness) /
     6;
 
-  let eligibilityMultiplier = 1;
-
-  if (input.eligibility === "ineligible") {
-    eligibilityMultiplier = 0.75;
-  } else if (input.eligibility === "needs_verification") {
-    eligibilityMultiplier = 0.75;
-  }
-
-  const finalScore = Math.round(baseScore * eligibilityMultiplier);
-
   return {
-    score: finalScore,
+    score: Math.round(baseScore),
     eligibility: input.eligibility,
   };
 }

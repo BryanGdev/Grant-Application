@@ -2,12 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { AiAssistRequestSchema, ProposalAssistResultSchema, SearchAssistResultSchema, organizationContextLines, providerFailure } from "@/lib/ai-assist";
 import { demoGuard } from "@/lib/demo-guard";
-
-const providerResponse = z.object({
-  choices: z.array(z.object({
-    message: z.object({ content: z.string().nullable() }).passthrough(),
-  })).min(1),
-}).passthrough();
+import { LlmError, completeJson, configuredProviders, type ChatMessage } from "@/lib/llm";
 
 function buildMessages(input: z.infer<typeof AiAssistRequestSchema>) {
   const profileLines = organizationContextLines(input.profile);
@@ -23,7 +18,7 @@ function buildMessages(input: z.infer<typeof AiAssistRequestSchema>) {
 
   if (input.action === "search") {
     return [
-      { role: "system", content: `${sharedRules} Convert the request into realistic search criteria. Preserve the user's intent without claiming a grant exists. Return only JSON matching the requested schema.` },
+      { role: "system", content: `${sharedRules} Convert the request into realistic search criteria. searchQuery must be 2-6 short keywords only (e.g. \"mental health workplace wellness\"), 3 to 200 characters total, never a sentence or a description of the organization. Return at most 12 categories, each 2 to 80 characters. Preserve the user's intent without claiming a grant exists. Return only JSON matching the requested schema.` },
       { role: "user", content: JSON.stringify({ task: "Plan a grant search", request: input.query, organizationContext: profileContext, outputSchema: { searchQuery: "string", geography: "string", fundingMin: "number|null", fundingMax: "number|null", deadlineDays: "number|null", categories: ["string"], funderTypes: ["federal|state_local|foundation|corporate|other"], rationale: "string", uncertainties: ["string"] } }) },
     ];
   }
@@ -35,42 +30,29 @@ function buildMessages(input: z.infer<typeof AiAssistRequestSchema>) {
 }
 
 export async function POST(request: Request) {
-  const blocked = demoGuard(request, { scope: "ai-assist", limit: 12, ai: true });
+  const blocked = await demoGuard(request, { scope: "ai-assist", permission: "grant_studio", limit: 12, ai: true });
   if (blocked) return blocked;
 
   const body = AiAssistRequestSchema.safeParse(await request.json().catch(() => null));
   if (!body.success) return NextResponse.json({ error: "AI request is invalid or too large." }, { status: 400 });
 
-  const apiKey = process.env.AI_API_KEY;
-  if (!apiKey) return NextResponse.json({ error: "AI provider is not configured. Set AI_API_KEY on the server." }, { status: 503 });
+  const provider = configuredProviders()[0];
+  if (!provider) return NextResponse.json({ error: "AI provider is not configured." }, { status: 503 });
 
-  const endpoint = process.env.AI_API_URL ?? "https://api.openai.com/v1/chat/completions";
-  const model = process.env.AI_MODEL ?? "gpt-4o-mini";
   try {
-    const response = await fetch(endpoint, {
-      method: "POST",
-      headers: { authorization: `Bearer ${apiKey}`, "content-type": "application/json" },
-      body: JSON.stringify({ model, temperature: 0.2, response_format: { type: "json_object" }, messages: buildMessages(body.data) }),
-      cache: "no-store",
-      signal: AbortSignal.timeout(45_000),
-    });
-    if (!response.ok) {
-      console.error("AI provider request failed", { status: response.status });
-      const failure = providerFailure(response.status);
+    const messages = buildMessages(body.data) as ChatMessage[];
+    const result = body.data.action === "search"
+      ? await completeJson(provider, messages, SearchAssistResultSchema)
+      : await completeJson(provider, messages, ProposalAssistResultSchema);
+    return NextResponse.json({ result, model: provider.label, generatedAt: new Date().toISOString() });
+  } catch (error) {
+    if (error instanceof LlmError && error.kind === "invalid_output") {
+      return NextResponse.json({ error: "AI response did not match the required safety schema." }, { status: 502 });
+    }
+    if (error instanceof LlmError && error.httpStatus) {
+      const failure = providerFailure(error.httpStatus);
       return NextResponse.json({ error: failure.error }, { status: failure.status });
     }
-    const parsedResponse = providerResponse.safeParse(await response.json());
-    const content = parsedResponse.success ? parsedResponse.data.choices[0]?.message.content : null;
-    if (!content) return NextResponse.json({ error: "AI provider returned an unsupported response." }, { status: 502 });
-
-    let output: unknown;
-    try { output = JSON.parse(content); } catch { return NextResponse.json({ error: "AI provider returned invalid structured output." }, { status: 502 }); }
-    const validated = body.data.action === "search"
-      ? SearchAssistResultSchema.safeParse(output)
-      : ProposalAssistResultSchema.safeParse(output);
-    if (!validated.success) return NextResponse.json({ error: "AI response did not match the required safety schema." }, { status: 502 });
-    return NextResponse.json({ result: validated.data, model, generatedAt: new Date().toISOString() });
-  } catch (error) {
     console.error("AI provider unavailable", error);
     return NextResponse.json({ error: "AI provider is unavailable. Your current work has not been changed." }, { status: 502 });
   }

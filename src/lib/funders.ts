@@ -21,7 +21,7 @@ const OrgResponse = z.object({
   filings_with_data: z.array(z.object({ tax_prd_yr: z.number().nullable().optional(), totrevenue: z.number().nullable().optional(), totassetsend: z.number().nullable().optional(), pdf_url: z.string().nullable().optional() }).passthrough()).optional(),
 }).passthrough();
 
-export type FunderKind = "community_foundation" | "united_way" | "foundation";
+export type FunderKind = "community_foundation" | "united_way" | "foundation" | "corporate";
 
 export type FunderProspect = {
   ein: string;
@@ -30,13 +30,15 @@ export type FunderProspect = {
   state: string;
   kind: FunderKind;
   ntee: string | null;
-  scope: "local" | "state";
+  scope: "local" | "state" | "national";
   matchedOn: string[];
   assets: number | null;
   revenue: number | null;
   taxYear: number | null;
   sourceUrl: string;
   filingUrl: string | null;
+  website?: string | null;
+  why?: string;
 };
 
 const stateCode = (state: string) => Object.entries(STATE_ABBREVIATIONS).find(([, name]) => name === state)?.[0];

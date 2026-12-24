@@ -23,7 +23,25 @@ export const OrganizationContextSchema = z.object({
   serviceScope: z.string().trim().max(20).optional().default(""),
   populationGroups: z.array(z.string().trim().max(30)).max(30).optional().default([]),
   faithBased: z.enum(["yes", "no", ""]).optional().default(""),
+  entityKind: z.enum(["nonprofit", "business", ""]).optional().default(""),
+  website: OptionalText,
+  industry: OptionalText,
+  businessStage: z.string().trim().max(40).optional().default(""),
+  businessModel: OptionalText,
+  annualRevenue: z.string().trim().max(40).optional().default(""),
+  fundingTypes: z.array(z.string().trim().max(40)).max(12).optional().default([]),
+  checkSize: OptionalText,
+  ownership: z.array(z.string().trim().max(40)).max(10).optional().default([]),
 }).strict();
+
+export type EntityKindProfile = Pick<OrganizationContext, "entityKind" | "organizationType">;
+
+// Profiles created before the entity-kind field existed are classified from their organization type.
+export function isBusinessProfile(profile: EntityKindProfile): boolean {
+  if (profile.entityKind === "business") return true;
+  if (profile.entityKind === "nonprofit") return false;
+  return /for[- ]profit|startup|start-up|small business|\bllc\b|corporation|\binc\b|company|social enterprise/i.test(profile.organizationType);
+}
 
 export const SearchAssistRequestSchema = z.object({
   action: z.literal("search"),
@@ -42,17 +60,24 @@ export const ProposalAssistRequestSchema = z.object({
 
 export const AiAssistRequestSchema = z.discriminatedUnion("action", [SearchAssistRequestSchema, ProposalAssistRequestSchema]);
 
+const clampNumber = (min: number, max: number) => (value: unknown) => {
+  const n = typeof value === "string" ? Number(value.replace(/[$,\s]/g, "")) : value;
+  return typeof n === "number" && Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : null;
+};
+const FUNDER_TYPES = ["federal", "state_local", "foundation", "corporate", "other"] as const;
+
+// Models often return slightly off values (strings for numbers, extra fields, an unknown funder type); normalize instead of rejecting the plan.
 export const SearchAssistResultSchema = z.object({
-  searchQuery: z.string().min(2).max(300),
-  geography: z.string().max(200),
-  fundingMin: z.number().nonnegative().nullable(),
-  fundingMax: z.number().nonnegative().nullable(),
-  deadlineDays: z.number().int().min(1).max(730).nullable(),
-  categories: z.array(z.string().max(100)).max(12),
-  funderTypes: z.array(z.enum(["federal", "state_local", "foundation", "corporate", "other"])).max(8),
-  rationale: z.string().max(1200),
-  uncertainties: z.array(z.string().max(300)).max(8),
-}).strict();
+  searchQuery: z.string().trim().min(3).max(200),
+  geography: z.preprocess((value) => (typeof value === "string" ? value.slice(0, 200) : ""), z.string()),
+  fundingMin: z.preprocess(clampNumber(0, 1e10), z.number().nullable()),
+  fundingMax: z.preprocess(clampNumber(0, 1e10), z.number().nullable()),
+  deadlineDays: z.preprocess((value) => { const n = clampNumber(1, 730)(value); return n === null ? null : Math.round(n); }, z.number().int().nullable()),
+  categories: z.preprocess((value) => (Array.isArray(value) ? value : []), z.array(z.string().trim().min(2).max(80)).max(12)),
+  funderTypes: z.preprocess((value) => (Array.isArray(value) ? value.filter((v) => (FUNDER_TYPES as readonly unknown[]).includes(v)).slice(0, 8) : []), z.array(z.enum(FUNDER_TYPES))),
+  rationale: z.preprocess((value) => (typeof value === "string" ? value.slice(0, 1200) : ""), z.string()),
+  uncertainties: z.preprocess((value) => (Array.isArray(value) ? value.filter((v) => typeof v === "string").map((v: string) => v.slice(0, 300)).slice(0, 8) : []), z.array(z.string())),
+});
 
 export const ProposalAssistResultSchema = z.object({
   draft: z.string().min(1).max(12000),
@@ -67,13 +92,13 @@ export type ProposalAssistResult = z.infer<typeof ProposalAssistResultSchema>;
 
 export function providerFailure(status: number): { status: number; error: string } {
   if (status === 401 || status === 403) {
-    return { status: 503, error: "The AI provider rejected its server credential. Check AI_API_KEY in the local environment." };
+    return { status: 503, error: "The AI provider rejected its server credential. Check AWS credentials/IAM and model access for Bedrock." };
   }
   if (status === 429) {
     return { status: 503, error: "The AI provider rate limit or usage quota has been reached. Check provider usage and billing, then try again later." };
   }
   if (status === 404) {
-    return { status: 503, error: "The configured AI model or endpoint was not found. Check AI_MODEL and AI_API_URL." };
+    return { status: 503, error: "The configured AI model or endpoint was not found. Check BEDROCK_MODEL_ID and model access in Bedrock." };
   }
   return { status: 502, error: "AI provider is temporarily unavailable. Your existing text has not been changed." };
 }
@@ -100,6 +125,15 @@ export function organizationContextLines(profile: OrganizationContext): string[]
     ["Volunteers (user-provided)", profile.volunteers],
     ["Preferred funding range (user-provided)", profile.fundingRange],
     ["Funding needs (user-provided)", profile.fundingNeeds.join(", ")],
+    ["Organization kind (user-provided)", profile.entityKind],
+    ["Website (user-provided)", profile.website],
+    ["Industry or sector (user-provided)", profile.industry],
+    ["Business stage (user-provided)", profile.businessStage],
+    ["Business model (user-provided)", profile.businessModel],
+    ["Annual revenue (user-provided)", profile.annualRevenue],
+    ["Funding types sought (user-provided)", profile.fundingTypes.join(", ")],
+    ["Target check or grant size (user-provided)", profile.checkSize],
+    ["Ownership or certification (user-provided)", profile.ownership.join(", ")],
   ];
   return entries.filter(([, value]) => value.trim()).map(([label, value]) => `${label}: ${value}`);
 }

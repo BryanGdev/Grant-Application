@@ -55,7 +55,7 @@ export async function fetchPageText(raw: string, fetchImpl: typeof undiciFetch =
   for (let hop = 0; url && hop <= MAX_REDIRECTS; hop += 1) {
     let response;
     try {
-      response = await fetchImpl(url.toString(), { redirect: "manual", dispatcher: guardedAgent, headers: { accept: "text/html,text/plain", "user-agent": "GoodgrantBot/1.0 (eligibility verification)" }, signal: AbortSignal.timeout(10_000) });
+      response = await fetchImpl(url.toString(), { redirect: "manual", dispatcher: guardedAgent, headers: { accept: "text/html,text/plain", "user-agent": "KonnectGrantBot/1.0 (eligibility verification)" }, signal: AbortSignal.timeout(10_000) });
     } catch { return null; }
     if (response.status >= 300 && response.status < 400) {
       const next = response.headers.get("location");

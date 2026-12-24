@@ -10,11 +10,12 @@ function money(value: number) {
   return `$${value.toLocaleString("en-US")}`;
 }
 
-export default function PipelineBoard({ items, onChange, onFind, onOpenStudio }: { items: PipelineItem[]; onChange: (items: PipelineItem[]) => void; onFind: () => void; onOpenStudio: (id: string) => void }) {
+export default function PipelineBoard({ items, onChange, onFind, onOpenStudio, onOpenProposals, busy }: { items: PipelineItem[]; onChange: (items: PipelineItem[]) => void; onFind: () => void; onOpenStudio: (id: string) => void; onOpenProposals?: (id: string) => void; busy: boolean }) {
   const [filter, setFilter] = useState<Stage | "all">("all");
   const [moving, setMoving] = useState<{ id: string; to: Stage } | null>(null);
   const [evidence, setEvidence] = useState("");
   const [amount, setAmount] = useState("");
+  const [requestedEdits, setRequestedEdits] = useState<Record<string, string>>({});
   const [error, setError] = useState("");
   const stats = useMemo(() => pipelineStats(items), [items]);
   const deadlines = useMemo(() => upcomingDeadlines(items, new Date()), [items]);
@@ -38,15 +39,18 @@ export default function PipelineBoard({ items, onChange, onFind, onOpenStudio }:
 
   function updateRequested(id: string, value: string) {
     const parsed = Number(value.replace(/[$,]/g, ""));
-    onChange(items.map((item) => (item.id === id ? { ...item, requestedAmount: value.trim() === "" || !Number.isFinite(parsed) ? null : parsed } : item)));
+    if (value.trim() && (!Number.isFinite(parsed) || parsed < 0)) { setError("Enter a nonnegative amount or leave the amount blank."); return; }
+    setError("");
+    onChange(items.map((item) => (item.id === id ? { ...item, requestedAmount: value.trim() === "" ? null : parsed } : item)));
+    setRequestedEdits((current) => { const next = { ...current }; delete next[id]; return next; });
   }
 
   function exportCsv() {
     const escape = (value: string | number | null) => `"${String(value ?? "").replace(/"/g, '""')}"`;
-    const rows = [["Title", "Funder", "Stage", "Deadline", "Requested", "Awarded (verified)", "Fit score", "Source URL", "Evidence"], ...items.map((item) => [item.title, item.funder, STAGE_LABELS[item.stage], item.deadline, item.requestedAmount, item.stage === "awarded" ? item.awardedAmount : null, item.fitScore, item.sourceUrl, item.evidence])];
+    const rows = [["Title", "Funder", "Stage", "Deadline", "Requested", "Awarded (recorded)", "Fit score", "Source URL", "Evidence"], ...items.map((item) => [item.title, item.funder, STAGE_LABELS[item.stage], item.deadline, item.requestedAmount, item.stage === "awarded" ? item.awardedAmount : null, item.fitScore, item.sourceUrl, item.evidence])];
     const url = URL.createObjectURL(new Blob([rows.map((row) => row.map(escape).join(",")).join("\r\n")], { type: "text/csv;charset=utf-8" }));
     const link = document.createElement("a");
-    link.href = url; link.download = "goodgrant-pipeline.csv"; link.click(); URL.revokeObjectURL(url);
+    link.href = url; link.download = "konnectgrant-pipeline.csv"; link.click(); URL.revokeObjectURL(url);
   }
 
   return <div className="pipeline-board">
@@ -55,7 +59,7 @@ export default function PipelineBoard({ items, onChange, onFind, onOpenStudio }:
     <div className="tracker-stats">
       <article><span>Active</span><b>{stats.totalActive}</b><small>Not yet decided</small></article>
       <article><span>Submitted funding requested</span><b>{money(stats.requestedFunding)}</b><small>Submitted and awarded only</small></article>
-      <article><span>Awarded (verified)</span><b>{money(stats.awardedFunding)}</b><small>Counts only evidence-backed awards</small></article>
+      <article><span>Awarded (recorded)</span><b>{money(stats.awardedFunding)}</b><small>Evidence reference required; not independently verified</small></article>
       <article><span>Win rate</span><b>{stats.winRate.percent === null ? "—" : `${stats.winRate.percent}%`}</b><small>{stats.winRate.decided ? `${stats.winRate.won} of ${stats.winRate.decided} decided with evidence` : "No decisions recorded yet"}</small></article>
     </div>
 
@@ -66,18 +70,22 @@ export default function PipelineBoard({ items, onChange, onFind, onOpenStudio }:
 
     {!items.length && <div className="empty surface"><Sparkles size={22} /><b>Your pipeline is empty</b><span>Search live grants and add promising opportunities to start tracking them.</span><button className="action-primary" onClick={onFind}>Search live grants</button></div>}
 
-    <div className="pipeline-cards">{visible.map((item) => <article className="pipeline-card" key={item.id}>
+    <fieldset disabled={busy} style={{ border: 0, padding: 0, minWidth: 0 }}><div className="pipeline-cards">{visible.map((item) => {
+      const requested = requestedEdits[item.id] ?? String(item.requestedAmount ?? "");
+      const pendingAmount = requested !== String(item.requestedAmount ?? "");
+      return <article className="pipeline-card" key={item.id}>
       <div className="pipeline-card-main"><small>{item.funder}</small><h3>{item.title}</h3><div className="live-facts">{item.deadline && <span>Due {item.deadline}</span>}{item.fitScore !== null && <span>Fit {item.fitScore}</span>}<span className={`stage-chip ${item.stage}`}>{STAGE_LABELS[item.stage]}</span></div></div>
-      <label className="requested">Amount requested<input inputMode="numeric" value={item.requestedAmount ?? ""} onChange={(event) => updateRequested(item.id, event.target.value)} placeholder="$0" /></label>
+      <label className="requested">Amount requested<input inputMode="numeric" value={requested} onChange={(event) => setRequestedEdits((current) => ({ ...current, [item.id]: event.target.value }))} placeholder="$0" />{pendingAmount && <button className="secondary-action" onClick={() => updateRequested(item.id, requested)}>Save amount</button>}</label>
       <div className="pipeline-card-actions">
-        {nextStages(item.stage).map((stage) => <button key={stage} className="secondary-action" onClick={() => startMove(item, stage)}>{stage === "prospect" && item.stage === "declined" ? "Reopen" : STAGE_LABELS[stage]}</button>)}
-        <button className="secondary-action ai-action" onClick={() => onOpenStudio(item.id)}><Sparkles size={13} /> Studio</button>
+        {nextStages(item.stage).map((stage) => <button key={stage} disabled={pendingAmount} title={pendingAmount ? "Save the requested amount first." : undefined} className="secondary-action" onClick={() => startMove(item, stage)}>{stage === "prospect" && item.stage === "declined" ? "Reopen" : STAGE_LABELS[stage]}</button>)}
+        <button className="secondary-action ai-action" disabled={!item.grantDetail} title={!item.grantDetail ? "Full grant details are unavailable for this item." : undefined} onClick={() => onOpenStudio(item.id)}><Sparkles size={13} /> Studio</button>
+        {onOpenProposals && <button className="secondary-action" onClick={() => onOpenProposals(item.id)}>View proposals</button>}
         {item.sourceUrl && <a className="live-source" href={item.sourceUrl} target="_blank" rel="noopener noreferrer"><ExternalLink size={13} /> Listing</a>}
-        <button className="row-action" aria-label={`Remove ${item.title}`} onClick={() => onChange(items.filter((entry) => entry.id !== item.id))}><Trash2 size={14} /></button>
+        <button className="row-action" disabled={pendingAmount} title={pendingAmount ? "Save the requested amount first." : undefined} aria-label={`Remove ${item.title}`} onClick={() => onChange(items.filter((entry) => entry.id !== item.id))}><Trash2 size={14} /></button>
       </div>
       {item.evidence && <p className="evidence-note"><ShieldCheck size={13} /> Evidence on record: {item.evidence}</p>}
       {moving?.id === item.id && <div className="evidence-form"><LockKeyhole size={14} /><div><b>Record evidence to mark as {STAGE_LABELS[moving.to].toLowerCase()}</b><small>Describe the confirmation, notice, or letter you have, such as a portal confirmation number. This is not verified automatically.</small><input value={evidence} onChange={(event) => setEvidence(event.target.value)} placeholder="Confirmation number, award notice, or decline letter reference" maxLength={300} />{moving.to === "awarded" && <input value={amount} onChange={(event) => setAmount(event.target.value)} inputMode="numeric" placeholder="Awarded amount from the notice" />}<div className="live-actions"><button className="action-primary" onClick={() => apply(item.id, moving.to, evidence, moving.to === "awarded" ? Number(amount.replace(/[$,]/g, "")) || null : null)}>Confirm</button><button className="secondary-action" onClick={() => setMoving(null)}>Cancel</button></div></div></div>}
-    </article>)}</div>
-    <p className="demo-footnote"><ArrowUpRight size={12} /> Pipeline data lives in this browser session until the database is connected. Moving an item never submits an application.</p>
+    </article>; })}</div></fieldset>
+    <p className="demo-footnote"><ArrowUpRight size={12} /> Pipeline changes are shared with authorized organization members. Moving an item never submits an application.</p>
   </div>;
 }

@@ -12,7 +12,12 @@ export interface LlmProvider {
 }
 
 export class LlmError extends Error {
-  constructor(message: string, readonly kind: "provider" | "invalid_output", readonly httpStatus?: number) {
+  constructor(
+    message: string,
+    readonly kind: "provider" | "invalid_output",
+    readonly httpStatus?: number,
+    readonly diagnostics?: { format: "json" | "schema"; issueCodes: string[]; fields: string[] },
+  ) {
     super(message);
     this.name = "LlmError";
   }
@@ -75,10 +80,53 @@ export function openAiCompatibleProvider(
   };
 }
 
-// Providers are discovered from the environment; other vendors register here with their own adapter.
+export const BEDROCK_MODEL = () => process.env.BEDROCK_MODEL_ID || "amazon.nova-pro-v1:0";
+
+export function bedrockProvider(modelId: string = BEDROCK_MODEL()): LlmProvider {
+  return {
+    id: "bedrock",
+    label: "Amazon Bedrock",
+    async complete(request) {
+      // Imported lazily so the AWS SDK is only loaded server-side when used.
+      const { BedrockRuntimeClient, ConverseCommand } = await import("@aws-sdk/client-bedrock-runtime");
+      const client = new BedrockRuntimeClient({ region: process.env.AWS_REGION || "us-east-1" });
+      const system = request.messages.filter((m) => m.role === "system").map((m) => ({ text: m.content }));
+      if (request.json) system.push({ text: "Reply with only a single valid JSON object. No prose, no code fences." });
+      // Converse requires alternating roles, so merge consecutive user turns.
+      const turns: { role: "user"; content: { text: string }[] }[] = [];
+      for (const m of request.messages.filter((m) => m.role === "user")) {
+        if (turns.length) turns[0].content.push({ text: m.content });
+        else turns.push({ role: "user", content: [{ text: m.content }] });
+      }
+      try {
+        const out = await client.send(
+          new ConverseCommand({
+            modelId,
+            system,
+            messages: turns,
+            inferenceConfig: { maxTokens: 4096, temperature: request.temperature ?? 0.2 },
+          }),
+          { abortSignal: AbortSignal.timeout(90_000) },
+        );
+        const text = out.output?.message?.content?.map((c) => c.text ?? "").join("") ?? "";
+        if (!text) throw new LlmError("Amazon Bedrock returned no text", "provider", 502);
+        return { text, usage: { inputTokens: out.usage?.inputTokens ?? 0, outputTokens: out.usage?.outputTokens ?? 0 } };
+      } catch (error) {
+        if (error instanceof LlmError) throw error;
+        const status = (error as { $metadata?: { httpStatusCode?: number } })?.$metadata?.httpStatusCode;
+        console.error("Bedrock request failed", error instanceof Error ? error.name : error);
+        throw new LlmError("Amazon Bedrock request failed", "provider", status);
+      }
+    },
+  };
+}
+
+// Bedrock is the default. OpenAI is only used when explicitly selected with AI_PROVIDER=openai.
 export function configuredProviders(env: Record<string, string | undefined> = process.env): LlmProvider[] {
   const providers: LlmProvider[] = [];
-  if (env.AI_API_KEY) {
+  if (env.AI_PROVIDER !== "openai") {
+    providers.push(bedrockProvider());
+  } else if (env.AI_API_KEY) {
     providers.push(openAiCompatibleProvider({
       id: "openai",
       label: "OpenAI",
@@ -97,6 +145,8 @@ export type WebSearchResult = { text: string; citations: WebCitation[]; usage?: 
 export interface WebSearchProvider {
   readonly id: string;
   readonly label: string;
+  // false when the provider's citation list is known to be incomplete
+  readonly requiresCitation?: boolean;
   search(instructions: string, prompt: string): Promise<WebSearchResult>;
 }
 
@@ -144,8 +194,52 @@ export function openAiWebSearch(
   };
 }
 
+// Bedrock web search: Nova 2 models expose the built-in "nova_grounding" system tool (US regions, US inference profiles).
+export function bedrockWebSearch(modelId: string = process.env.BEDROCK_WEB_MODEL_ID || "us.amazon.nova-2-lite-v1:0"): WebSearchProvider {
+  return {
+    id: "bedrock",
+    label: "Amazon Bedrock (Nova web grounding)",
+    requiresCitation: false,
+    async search(instructions, prompt) {
+      const { BedrockRuntimeClient, ConverseCommand } = await import("@aws-sdk/client-bedrock-runtime");
+      const client = new BedrockRuntimeClient({ region: process.env.AWS_REGION || "us-east-1" });
+      try {
+        const out = await client.send(
+          new ConverseCommand({
+            modelId,
+            system: [{ text: instructions }],
+            messages: [{ role: "user", content: [{ text: prompt }] }],
+            toolConfig: { tools: [{ systemTool: { name: "nova_grounding" } }] },
+            inferenceConfig: { maxTokens: 4096 },
+          }),
+          { abortSignal: AbortSignal.timeout(120_000) },
+        );
+        const blocks = out.output?.message?.content ?? [];
+        const text = blocks.map((b) => b.text ?? "").join("");
+        const seen = new Set<string>();
+        const citations: WebCitation[] = [];
+        for (const block of blocks) {
+          for (const c of block.citationsContent?.citations ?? []) {
+            const url = c.location?.web?.url;
+            if (url && !seen.has(url)) { seen.add(url); citations.push({ url, title: c.location?.web?.domain ?? "" }); }
+          }
+        }
+        if (!text) throw new LlmError("Amazon Bedrock returned no text", "invalid_output");
+        return { text, citations, usage: { inputTokens: out.usage?.inputTokens ?? 0, outputTokens: out.usage?.outputTokens ?? 0 } };
+      } catch (error) {
+        if (error instanceof LlmError) throw error;
+        const status = (error as { $metadata?: { httpStatusCode?: number } })?.$metadata?.httpStatusCode;
+        console.error("Bedrock web search failed", error instanceof Error ? `${error.name}: ${error.message}` : error);
+        throw new LlmError("Amazon Bedrock web search failed", "provider", status);
+      }
+    },
+  };
+}
+
 export function configuredWebSearch(env: Record<string, string | undefined> = process.env): WebSearchProvider[] {
-  if (!env.AI_API_KEY || env.AI_WEB_SEARCH === "false") return [];
+  if (env.AI_WEB_SEARCH === "false") return [];
+  if (env.AI_PROVIDER !== "openai") return [bedrockWebSearch()];
+  if (!env.AI_API_KEY) return [];
   return [openAiWebSearch({
     id: "openai",
     label: "OpenAI",
@@ -175,13 +269,24 @@ export async function completeJson<T>(
   tracker?: UsageTracker,
 ): Promise<T> {
   let attempt = messages;
+  let diagnostics: LlmError["diagnostics"];
   for (let tries = 0; tries < 2; tries += 1) {
     const response = await provider.complete({ messages: attempt, json: true });
     tracker?.add(provider.id, response.usage);
     const value = parseJsonLoose(response.text);
     const checked = value === undefined ? null : schema.safeParse(value);
     if (checked?.success) return checked.data;
-    attempt = [...messages, { role: "user", content: "Your previous reply was not valid JSON for the required schema. Reply again with only the valid JSON object." }];
+    diagnostics = checked
+      ? {
+          format: "schema",
+          issueCodes: [...new Set(checked.error.issues.map((issue) => issue.code))],
+          fields: [...new Set(checked.error.issues.flatMap((issue) => typeof issue.path[0] === "string" ? [issue.path[0]] : []))],
+        }
+      : { format: "json", issueCodes: [], fields: [] };
+    const feedback = checked
+      ? checked.error.issues.slice(0, 8).map((issue) => `${issue.path.join(".") || "response"}: ${issue.message}`).join("; ")
+      : "The response was not valid JSON. Escape newlines and quotation marks inside JSON strings.";
+    attempt = [...messages, { role: "user", content: `Your previous reply did not match the required format: ${feedback} Reply again with only a valid JSON object matching the schema and its limits.` }];
   }
-  throw new LlmError("The model returned output that did not match the required format.", "invalid_output");
+  throw new LlmError("The model returned output that did not match the required format.", "invalid_output", undefined, diagnostics);
 }

@@ -3,7 +3,7 @@ import { AlignmentType, Document, HeadingLevel, Packer, Paragraph, TextRun } fro
 export function buildDocx(title: string, body: string, meta: string[] = []): Document {
   const paragraphs = body.split(/\n{1,}/).map((line) => line.trim()).filter(Boolean);
   return new Document({
-    creator: "Goodgrant",
+    creator: "KonnectGrant",
     title,
     sections: [{
       children: [

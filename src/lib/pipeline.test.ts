@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { docxBuffer, safeFileName } from "./docx";
-import { moveStage, nextStages, pipelineStats, upcomingDeadlines, type PipelineItem } from "./pipeline";
+import { moveStage, nextStages, pipelineStats, SubmissionDetailsSchema, upcomingDeadlines, type PipelineItem } from "./pipeline";
 
 const item = (over: Partial<PipelineItem> = {}): PipelineItem => ({
   id: "1", title: "Grant", funder: "F", source: "Grants.gov", sourceUrl: null, deadline: "2026-11-20", stage: "prospect",
@@ -24,6 +24,24 @@ describe("pipeline stage rules", () => {
 
   it("lets a team drop an early-stage prospect without evidence", () => {
     expect(moveStage(item({ stage: "evaluating" }), "declined").stage).toBe("declined");
+  });
+
+  it("records an external submission directly from preparation and preserves its evidence after a decision", () => {
+    expect(() => moveStage(item(), "submitted")).toThrow(/evidence/);
+    const submitted = moveStage(item(), "submitted", "Sent email reference", null, "2026-10-10");
+    expect(submitted.submissionRecord).toEqual({ evidence: "Sent email reference", submittedOn: "2026-10-10" });
+    expect(moveStage(submitted, "awarded", "Award notice", 100).submissionRecord).toEqual(submitted.submissionRecord);
+    expect(() => moveStage(item(), "submitted", "reference", null, "not-a-date")).toThrow(/date/);
+  });
+});
+
+describe("submission details", () => {
+  const details = { method: "portal" as const, destination: "https://example.org/apply", notes: "", documents: [{ name: "Budget", ready: false }] };
+  it("validates destinations without assuming documents are uploaded", () => {
+    expect(SubmissionDetailsSchema.safeParse(details).success).toBe(true);
+    expect(SubmissionDetailsSchema.safeParse({ ...details, destination: "javascript:alert(1)" }).success).toBe(false);
+    expect(SubmissionDetailsSchema.safeParse({ ...details, method: "email", destination: "not-an-email" }).success).toBe(false);
+    expect(SubmissionDetailsSchema.safeParse({ ...details, method: "email", destination: "grants@example.org" }).success).toBe(true);
   });
 });
 

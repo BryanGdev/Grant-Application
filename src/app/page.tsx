@@ -1,54 +1,84 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
-import { Activity, ArrowUpRight, Bell, Building2, CalendarDays, Check, ChevronDown, Clock3, Download, FileCheck2, FileText, Filter, Gauge, Globe2, LayoutDashboard, LockKeyhole, Menu, Plus, Search, Settings2, ShieldCheck, SlidersHorizontal, Sparkles, Users, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
+import { z } from "zod";
+import { Activity, ArrowUpRight, Building2, CalendarDays, Check, Clock3, FileCheck2, FileText, Globe2, LayoutDashboard, LockKeyhole, Menu, Search, Settings2, ShieldCheck, Sparkles, Users, X } from "lucide-react";
 import OrganizationProfile, { emptyOrganizationProfile, type OrganizationProfileData } from "@/app/components/OrganizationProfile";
-import LiveSearch, { type LiveResult } from "@/app/components/LiveSearch";
+import LiveSearch, { type LiveResult, type PlanCriteria } from "@/app/components/LiveSearch";
 import GrantStudio, { emptyStudioSession, sessionFromGrant, type StudioSession } from "@/app/components/GrantStudio";
 import PipelineBoard from "@/app/components/PipelineBoard";
+import SubmissionTracker from "@/app/components/SubmissionTracker";
 import type { GrantDetail } from "@/lib/grants-gov";
-import type { PipelineItem } from "@/lib/pipeline";
+import { PROFILE_UPDATE_EVENT, mergeProfileUpdate } from "@/lib/profile-merge";
+import { useSession } from "@/lib/use-session";
+import { openAssistant, openHelpCenter, PROFILE_STORAGE_KEY } from "@/app/components/chat/ChatWidget";
+import { applyWorkspaceRevision, ASSISTANT_DRAFT_EVENT, ASSISTANT_DRAFT_KEY, ASSISTANT_WORKSPACE_REQUEST_EVENT, ASSISTANT_WORKSPACE_REVISION_EVENT, requestedWorkspaceSections, WorkspaceRevisionSchema, type DraftTransfer, type WorkspaceRequest, type WorkspaceRevisionRequest } from "@/lib/assistant-draft";
+import { useProposalWorkspace } from "@/lib/use-proposal-workspace";
+import { formatProposalSections, type ProposalWorkspaceDraft } from "@/lib/proposal-workspace";
+import ProposalLibrary from "@/app/components/ProposalLibrary";
+import AwardTracker from "@/app/components/AwardTracker";
+import { ProposalAssistResultSchema, type ProposalAssistResult } from "@/lib/ai-assist";
+import DiscoveryResults from "@/app/components/DiscoveryResults";
+import BusinessFunding from "@/app/components/BusinessFunding";
+import OpportunityUpload from "@/app/components/OpportunityUpload";
+import { SavedSearchSchema, type SavedSearch } from "@/lib/saved-search";
+import { usePipeline } from "@/lib/use-pipeline";
+import RaiselyCampaigns from "@/app/components/RaiselyCampaigns";
+import OverviewDashboard from "@/app/components/OverviewDashboard";
+import SettingsView from "@/app/components/SettingsView";
+import LandingPage from "@/app/components/LandingPage";
+import PlanNotification from "@/app/components/PlanNotification";
+import { saveDashboardTheme, useDashboardTheme, type DashboardTheme } from "@/lib/dashboard-theme";
+import "./dashboard-theme.css";
+import "./dashboard-contrast.css";
+import { AdminConsole } from "@/app/components/AdminConsole";
 
-const grants = [
-  { id: "HHS-2026-YOUTH", funder: "U.S. Department of Health & Human Services", title: "Youth Mentoring and Community Resilience", category: "Youth development", amount: "$75k – $250k", deadline: "Nov 18, 2026", days: 22, score: 94, eligibility: "Needs verification", description: "Supports community-based mentoring programs that strengthen social and emotional wellbeing for underserved youth.", location: "National · US territories", evidence: ["Youth programming aligns", "Service population aligns", "Requested range fits"], missing: "Confirm federal applicant registration and current SAM.gov status.", initials: "HHS", tone: "coral" },
-  { id: "KFF-2026-COMMUNITY", funder: "Kentucky Foundation for Women", title: "Community Leadership & Organizing Fund", category: "Community services", amount: "$10k – $50k", deadline: "Dec 02, 2026", days: 36, score: 87, eligibility: "Potentially eligible", description: "Project grants for grassroots organizations advancing community-led change across Kentucky.", location: "Kentucky", evidence: ["Kentucky service area", "Community-led approach", "Program expansion fit"], missing: "Confirm the funder's current nonprofit eligibility requirements.", initials: "KFW", tone: "green" },
-  { id: "WTG-2026-FAMILIES", funder: "William T. Grant Foundation", title: "Research-Practice Partnerships", category: "Research & evaluation", amount: "$25k – $100k", deadline: "Jan 14, 2027", days: 79, score: 72, eligibility: "Needs verification", description: "Supports partnerships between researchers and practitioners to improve outcomes for young people.", location: "United States", evidence: ["Youth outcomes focus", "Evaluation capacity identified"], missing: "A qualified research partner is required but not yet listed in the profile.", initials: "WTG", tone: "blue" },
-];
-const nav = [{ name: "Overview", icon: LayoutDashboard }, { name: "Grant discovery", icon: Search }, { name: "Live search", icon: Globe2 }, { name: "Opportunity pipeline", icon: Activity }, { name: "Grant studio", icon: Sparkles }, { name: "Proposal workspace", icon: FileText }, { name: "Submission tracker", icon: FileCheck2 }, { name: "Funding calendar", icon: CalendarDays }];
+const nav = [{ name: "Overview", icon: LayoutDashboard }, { name: "Grant discovery", icon: Search }, { name: "Live search", icon: Globe2 }, { name: "Funding search", icon: Globe2 }, { name: "Opportunity pipeline", icon: Activity }, { name: "Grant studio", icon: Sparkles }, { name: "Proposal workspace", icon: FileText }, { name: "Raisely campaigns", icon: Globe2 }, { name: "Submission tracker", icon: FileCheck2 }, { name: "Funding calendar", icon: CalendarDays }];
 
-function Score({ value }: { value: number }) {
-  return <div className="score-ring" style={{ "--score": `${value * 3.6}deg` } as React.CSSProperties}><strong>{value}</strong><small>match</small></div>;
+type AiOrganizationProfile = Pick<OrganizationProfileData, "legalName" | "operatingName" | "organizationType" | "taxStatus" | "mission" | "vision" | "programs" | "populations" | "geography" | "annualBudget" | "founded" | "employees" | "volunteers" | "fundingRange" | "fundingNeeds" | "states" | "localAreas" | "serviceScope" | "populationGroups" | "faithBased" | "entityKind" | "website" | "industry" | "businessStage" | "businessModel" | "annualRevenue" | "fundingTypes" | "checkSize" | "ownership">;
+
+type ProposalDraft = ProposalWorkspaceDraft & { demo: boolean };
+
+function workspaceDraftFromTransfer(transfer: DraftTransfer): ProposalWorkspaceDraft {
+  return { text: transfer.text, title: transfer.opportunity || transfer.section, funder: transfer.funder, section: transfer.section, ...(transfer.package ? { package: transfer.package } : {}) };
 }
 
-const pipelineItems = [
-  { grant: grants[0], stage: "Opportunity approved", owner: "Alex Morgan", due: "Nov 18, 2026", progress: 36 },
-  { grant: grants[1], stage: "Requirements gathering", owner: "Jordan Lee", due: "Dec 02, 2026", progress: 18 },
-  { grant: grants[2], stage: "Internal review", owner: "Sam Rivera", due: "Jan 14, 2027", progress: 78 },
-];
-
-function OverviewView({ goTo }: { goTo: (view: string) => void }) {
-  return <>
-    <div className="overview-intro"><div><label className="eyebrow-label">TUESDAY, OCTOBER 27, 2026</label><h2>Good morning, Alex</h2><p>Here’s the funding work that needs your attention.</p></div><button className="action-primary" onClick={() => goTo("Grant discovery")}><Search size={16} /> Find opportunities</button></div>
-    <div className="metrics"><article><label>New opportunities<Search size={16} /></label><strong>24</strong><small className="up">↑ 18% <span>vs. last month</span></small></article><article><label>Ready to review<FileCheck2 size={16} /></label><strong>8</strong><small>Across 3 programs</small></article><article><label>Potential funding<Gauge size={16} /></label><strong>$485k</strong><small>Estimated · not awarded</small></article><article><label>Next deadline<CalendarDays size={16} /></label><strong>22 <em>days</em></strong><small>Youth Resilience · Nov 18</small></article></div>
-    <div className="overview-grid"><section className="surface"><div className="surface-heading"><div><h3>Active grant work</h3><p>3 projects moving through your pipeline</p></div><button className="inline-link" onClick={() => goTo("Opportunity pipeline")}>View pipeline <ArrowUpRight size={14} /></button></div>{pipelineItems.slice(0, 2).map((item) => <div className="compact-project" key={item.grant.id}><div className={`funder ${item.grant.tone}`}>{item.grant.initials}</div><div><b>{item.grant.title}</b><span>{item.stage} · {item.due}</span></div><button aria-label={`Open ${item.grant.title}`} onClick={() => goTo("Opportunity pipeline")}><ArrowUpRight size={15} /></button></div>)}</section><section className="surface attention"><div className="surface-heading"><div><h3>Coming up</h3><p>Keep these dates on your radar</p></div><CalendarDays size={17} /></div><div className="attention-row"><b className="date-tile"><small>NOV</small>18</b><span><strong>HHS Youth Resilience</strong><small>Application deadline · 22 days</small></span></div><div className="attention-row"><b className="date-tile"><small>NOV</small>04</b><span><strong>Executive review</strong><small>Riverbend youth program proposal</small></span></div></section></div>
-    <section className="surface recommendation"><div className="recommendation-icon"><Sparkles size={17} /></div><div><span>RECOMMENDED NEXT STEP</span><h3>Confirm your federal registration status</h3><p>This is the main eligibility item to resolve before starting the HHS opportunity.</p></div><button onClick={() => goTo("Grant discovery")}>Review opportunity <ArrowUpRight size={14} /></button></section>
-  </>;
-}
-
-type AiOrganizationProfile = Pick<OrganizationProfileData, "legalName" | "operatingName" | "organizationType" | "taxStatus" | "mission" | "vision" | "programs" | "populations" | "geography" | "annualBudget" | "founded" | "employees" | "volunteers" | "fundingRange" | "fundingNeeds" | "states" | "localAreas" | "serviceScope" | "populationGroups" | "faithBased">;
-
-function ProposalView({ profile }: { profile: AiOrganizationProfile }) {
-  const [section, setSection] = useState("Project narrative");
-  const [draft, setDraft] = useState("Riverbend Youth will expand community-based mentoring for young people in underserved Kentucky communities. The program pairs trained adult mentors with youth for consistent, relationship-centered support.\n\nOur team will confirm the number of participants, staffing plan, and outcome measures before this narrative is approved.");
-  const [saved, setSaved] = useState(false);
+function ProposalView({ profile, proposal, onChange, onSave, saving, dirty, version, error, conflict, onReload }: { profile: AiOrganizationProfile; proposal: ProposalDraft; onChange: (draft: ProposalDraft) => void; onSave: () => void; saving: boolean; dirty: boolean; version: number; error: string; conflict: boolean; onReload: () => void }) {
+  const [legacySection, setLegacySection] = useState(proposal.section);
+  const [selectedIndex, setSelectedIndex] = useState(0);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [reviewRequested, setReviewRequested] = useState(false);
-  const [versions, setVersions] = useState<string[]>([]);
+  const [versions, setVersions] = useState<ProposalDraft[]>([]);
+  const [aiOpen, setAiOpen] = useState(false);
+  const [aiInstruction, setAiInstruction] = useState("");
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState("");
-  const [aiResult, setAiResult] = useState<{ draft: string; factReferences: string[]; questions: string[]; notes: string[] } | null>(null);
+  const [aiResult, setAiResult] = useState<(ProposalAssistResult & { baseText: string; title: string; funder: string; heading: string; sectionIndex: number; structured: boolean }) | null>(null);
   const editor = useRef<HTMLTextAreaElement>(null);
-  const sections = ["Project narrative", "Statement of need", "Goals & outcomes", "Implementation plan", "Evaluation", "Budget narrative"];
+  const packageSections = proposal.package?.sections;
+  const structured = packageSections && formatProposalSections(packageSections) === proposal.text ? packageSections : undefined;
+  const activeIndex = structured && selectedIndex < structured.length ? selectedIndex : 0;
+  const section = structured?.[activeIndex]?.heading ?? legacySection;
+  const draft = structured?.[activeIndex]?.text ?? proposal.text;
+  function setSectionDraft(index: number, text: string) {
+    if (!structured || !proposal.package) { onChange({ ...proposal, text }); return true; }
+    const updated = structured.map((item, i) => i === index ? { ...item, text } : item);
+    const combined = formatProposalSections(updated);
+    if (combined.length > 30000) { setAiError("The complete proposal exceeds 30,000 characters. Shorten it before adding this text."); return false; }
+    onChange({ ...proposal, text: combined, package: { ...proposal.package, sections: updated } });
+    return true;
+  }
+  const setDraft = (text: string) => setSectionDraft(activeIndex, text);
+  const standardSections = ["Project narrative", "Statement of need", "Goals & outcomes", "Implementation plan", "Evaluation", "Budget narrative"];
+  const sections = structured ? structured.map((item) => item.heading) : standardSections.includes(proposal.section) ? standardSections : [proposal.section, ...standardSections];
+  function selectSection(index: number) {
+    if (structured) setSelectedIndex(index);
+    else setLegacySection(sections[index]);
+    setReviewRequested(false);
+    setAiError("");
+    setAiResult(null);
+  }
   function formatSelection(marker: "**" | "*" | "- ") {
     const textarea = editor.current;
     if (!textarea) return;
@@ -57,60 +87,85 @@ function ProposalView({ profile }: { profile: AiOrganizationProfile }) {
     const selectedText = draft.slice(start, end) || "text";
     const replacement = marker === "- " ? selectedText.split("\n").map((line) => `${marker}${line}`).join("\n") : `${marker}${selectedText}${marker}`;
     setDraft(`${draft.slice(0, start)}${replacement}${draft.slice(end)}`);
-    setSaved(false);
     setReviewRequested(false);
   }
   function saveDraft() {
-    setVersions((current) => [draft, ...current]);
-    setSaved(true);
+    setVersions((current) => [proposal, ...current]);
+    onSave();
   }
   async function requestAiDraft(mode: "draft" | "revise") {
     setAiLoading(true);
     setAiError("");
     setAiResult(null);
     try {
-      const response = await fetch("/api/ai/assist", {
+      const longRevision = mode === "revise" && draft.length > 12000;
+      const instruction = aiInstruction.trim() || (mode === "revise" ? "Improve clarity and alignment without adding unsupported facts." : "Create a first draft for this section using supplied profile facts only.");
+      const response = await fetch(longRevision ? "/api/ai/studio" : "/api/ai/assist", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ action: "proposal", mode, section, currentDraft: draft, instruction: mode === "revise" ? "Improve clarity and alignment without adding unsupported facts." : "Create a first draft for this section using supplied profile facts only." , profile }),
+        body: JSON.stringify(longRevision
+          ? { action: "revise", proposal: draft, findings: [{ issue: `Revise ${section}`, fix: instruction }], profile }
+          : { action: "proposal", mode, section, currentDraft: draft, instruction, profile }),
       });
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.error || "AI assistance could not complete this request.");
-      setAiResult(payload.result);
+      const result = longRevision
+        ? (() => { const parsed = z.object({ revised: z.string().min(1).max(30000), changes: z.array(z.string()) }).parse(payload.result); return { draft: parsed.revised, factReferences: [], questions: [], notes: parsed.changes }; })()
+        : ProposalAssistResultSchema.parse(payload.result);
+      setAiResult({ ...result, baseText: proposal.text, title: proposal.title, funder: proposal.funder, heading: section, sectionIndex: activeIndex, structured: Boolean(structured) });
     } catch (error) {
       setAiError(error instanceof Error ? error.message : "AI assistance is unavailable.");
     } finally {
       setAiLoading(false);
     }
   }
-  return <>
-    <div className="view-summary"><div><label className="eyebrow-label">PROPOSAL WORKSPACE</label><h2>Youth Resilience proposal</h2><p>HHS · Youth Mentoring and Community Resilience</p></div><span className="draft-status"><i /> DEMO DRAFT · V1</span></div>
-    <div className="proposal-layout"><aside className="proposal-sections"><label>APPLICATION SECTIONS</label>{sections.map((item, index) => <button key={item} className={section === item ? "selected" : ""} onClick={() => { setSection(item); setSaved(false); setReviewRequested(false); setAiResult(null); }}><span className={`section-indicator ${index < 2 ? "done" : ""}`}>{index < 2 ? <Check size={12} /> : index + 1}</span>{item}{item === "Budget narrative" && <small>Needs input</small>}</button>)}<div className="facts-note"><ShieldCheck size={15} /><span><b>Profile context</b><small>{profile.mission ? "Mission and entered profile facts included" : "Add profile details for better assistance"}</small></span></div></aside><section className="editor-area"><div className="editor-top"><div><span>SECTION {sections.indexOf(section) + 1} OF 06</span><b>{section}</b></div><div className="editor-top-actions"><button className="secondary-action ai-action" disabled={aiLoading} onClick={() => requestAiDraft(draft.trim() ? "revise" : "draft")}><Sparkles size={14} />{aiLoading ? "Working…" : draft.trim() ? "Revise with AI" : "Draft with AI"}</button><button className="secondary-action" onClick={saveDraft}><Check size={15} />{saved ? "Saved in demo" : "Save draft"}</button></div></div><div className="editor-toolbar"><button aria-label="Bold selected text" onClick={() => formatSelection("**")}><b>B</b></button><button aria-label="Italicize selected text" onClick={() => formatSelection("*")}><i>I</i></button><button aria-label="Format selection as list" onClick={() => formatSelection("- ")}>List</button><span /><button onClick={() => setHistoryOpen(true)}><Clock3 size={15} />Version history</button></div><textarea ref={editor} aria-label={`${section} draft`} value={draft} onChange={(event) => { setDraft(event.target.value); setSaved(false); setReviewRequested(false); }} /><div className="editor-meta"><span>{draft.trim().split(/\s+/).filter(Boolean).length} words · Suggested limit 500</span><span><ShieldCheck size={13} /> Unverified claims flagged for review</span></div>{aiError && <div className="ai-error" role="alert">{aiError}</div>}{aiResult && <div className="ai-result"><div className="ai-result-title"><span><Sparkles size={14} /><b>AI suggestion</b></span><small>Review before use · not saved</small></div><div className="ai-generated-text">{aiResult.draft}</div><div className="ai-result-meta"><div><b>Profile facts referenced</b>{aiResult.factReferences.length ? aiResult.factReferences.map((fact) => <span key={fact}>• {fact}</span>) : <span>None cited</span>}</div><div><b>Questions to resolve</b>{aiResult.questions.length ? aiResult.questions.map((question) => <span key={question}>• {question}</span>) : <span>No questions returned</span>}</div>{aiResult.notes.map((note) => <span className="ai-note" key={note}>{note}</span>)}</div><div className="ai-result-actions"><button className="secondary-action" onClick={() => setAiResult(null)}>Dismiss</button><button className="action-primary" onClick={() => { setDraft(aiResult.draft); setSaved(false); setReviewRequested(false); setAiResult(null); }}>Insert into draft</button></div></div>}<div className="claim-warning"><LockKeyhole size={15} /><span><b>Needs your input</b><small>Confirm participant count, staffing commitments, and outcome targets before this section can be approved.</small></span><button onClick={() => setReviewRequested((current) => !current)}>{reviewRequested ? "Questions noted" : "Resolve items"}</button></div><div className="editor-bottom"><span>{reviewRequested ? "Questions flagged for your team · demo only" : "Session-only draft · Demo workspace"}</span><button className="action-primary" onClick={() => setReviewRequested(true)}><FileCheck2 size={15} />{reviewRequested ? "Review requested" : "Request review"}</button></div></section></div>
-    {historyOpen && <div className="modal-backdrop" onClick={() => setHistoryOpen(false)}><section className="version-modal" role="dialog" aria-modal="true" aria-label="Draft history" onClick={(event) => event.stopPropagation()}><div><span><b>Draft history</b><small>Versions exist only in this browser session.</small></span><button className="icon" aria-label="Close history" onClick={() => setHistoryOpen(false)}><X size={17} /></button></div>{versions.length ? versions.map((text, index) => <button className="version-entry" key={`${index}-${text.slice(0, 12)}`} onClick={() => { setDraft(text); setHistoryOpen(false); setSaved(false); }}><b>Version {versions.length - index}</b><small>{text.slice(0, 110)}{text.length > 110 ? "…" : ""}</small></button>) : <p className="version-empty">No saved versions in this session.</p>}</section></div>}
-  </>;
-}
-
-function SubmissionView() {
-  const [activeTab, setActiveTab] = useState("All applications");
-  const [packageReady, setPackageReady] = useState(false);
-  const [receiptNote, setReceiptNote] = useState("");
-  const [receiptInput, setReceiptInput] = useState("");
-  const [receiptOpen, setReceiptOpen] = useState(false);
-  function exportDemoList() {
-    const data = 'Opportunity,Funder,Status,Deadline\r\n"Youth Mentoring and Community Resilience","U.S. Department of Health & Human Services","Preparing package","Nov 18, 2026"\r\n"Community Leadership & Organizing Fund","Kentucky Foundation for Women","Submitted · confirmation pending","Dec 02, 2026"';
-    const url = URL.createObjectURL(new Blob([data], { type: "text/csv;charset=utf-8" }));
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = "goodgrant-demo-submissions.csv";
-    link.click();
-    URL.revokeObjectURL(url);
+  function applyAiResult() {
+    if (!aiResult) return;
+    if (error || conflict) { setAiError("Resolve the workspace save error before applying this suggestion."); return; }
+    if (aiResult.structured) {
+      const result = applyWorkspaceRevision(proposal, { title: aiResult.title, funder: aiResult.funder, baseText: aiResult.baseText, sectionIndex: aiResult.sectionIndex, heading: aiResult.heading, revisedText: aiResult.draft });
+      if ("error" in result) { setAiError(result.error); return; }
+      onChange({ ...result.draft, demo: proposal.demo });
+    } else {
+      if (proposal.title !== aiResult.title || proposal.funder !== aiResult.funder || proposal.text !== aiResult.baseText || section !== aiResult.heading) {
+        setAiError("The workspace changed since this suggestion was prepared. Request a new revision.");
+        return;
+      }
+      if (!setDraft(aiResult.draft)) return;
+    }
+    setAiError("");
+    setReviewRequested(false);
+    setAiResult(null);
   }
   return <>
-    <div className="view-summary"><div><label className="eyebrow-label">APPLICATION STATUS</label><h2>Submission tracker</h2><p>Submission status is shown separately from package preparation and confirmation.</p></div><button className="secondary-action" onClick={exportDemoList}><Download size={15} /> Export demo list</button></div>
-    <div className="tracker-stats"><article><span>In preparation</span><b>2</b><small>Not submitted</small></article><article><span>Submitted</span><b>1</b><small>Awaiting external receipt</small></article><article><span>Confirmed</span><b>0</b><small>No confirmations recorded</small></article><article><span>Awards</span><b>$0</b><small>Verified awards only</small></article></div>
-    <div className="tabs">{["All applications", "Preparing", "Submitted", "Confirmed"].map((tab) => <button className={activeTab === tab ? "active" : ""} key={tab} onClick={() => setActiveTab(tab)}>{tab}</button>)}</div>
-    <section className="surface submission-list">{(activeTab === "All applications" || activeTab === "Preparing") && <div className="submission-item"><div className="submission-logo coral">HHS</div><div className="submission-main"><b>Youth Mentoring and Community Resilience</b><span>U.S. Department of Health & Human Services · due Nov 18, 2026</span><div className="submission-state"><i className="state-prep" />{packageReady ? "Package prepared · not submitted" : "Preparing package"}</div></div><div className="submission-buttons"><button className="secondary-action" onClick={() => setPackageReady(true)}><FileCheck2 size={15} />{packageReady ? "Package ready" : "Prepare package"}</button></div></div>}{(activeTab === "All applications" || activeTab === "Submitted") && <div className="submission-item"><div className="submission-logo green">KFW</div><div className="submission-main"><b>Community Leadership & Organizing Fund</b><span>Kentucky Foundation for Women · due Dec 02, 2026</span><div className="submission-state"><i className="state-pending" />Submitted · confirmation pending</div>{receiptNote && <small className="receipt-saved">Receipt note recorded in this demo: {receiptNote}</small>}</div><div className="submission-buttons"><button className="secondary-action" onClick={() => setReceiptOpen((current) => !current)}><Clock3 size={15} />{receiptOpen ? "Close receipt note" : "Add receipt note"}</button></div>{receiptOpen && <div className="receipt-form"><label htmlFor="receipt-note">Reference or note (does not confirm submission)</label><input id="receipt-note" value={receiptInput} onChange={(event) => setReceiptInput(event.target.value)} placeholder="Enter a receipt reference" /><button className="secondary-action" disabled={!receiptInput.trim()} onClick={() => { setReceiptNote(receiptInput.trim()); setReceiptOpen(false); }}>Save note</button></div>}</div>}{activeTab === "Confirmed" && <div className="empty"><ShieldCheck size={21} /><b>No confirmed submissions</b><span>Only externally verified receipts appear here.</span></div>}</section>
-    <p className="demo-footnote"><LockKeyhole size={14} /> Preparing a package does not submit it. Submission and award status require human action and evidence.</p>
+    <div className="view-summary"><div><label className="eyebrow-label">PROPOSAL WORKSPACE</label><h2>{proposal.title}</h2><p>{proposal.funder || "Funder not specified"}</p></div><span className="draft-status"><i /> {proposal.demo ? "DEMO DRAFT" : "DRAFT · HUMAN REVIEW REQUIRED"}</span></div>
+    <div className="proposal-layout"><aside className="proposal-sections"><label>APPLICATION SECTIONS</label>{sections.map((item, index) => <button key={`${item}-${index}`} disabled={aiLoading} className={(structured ? activeIndex === index : section === item) ? "selected" : ""} onClick={() => selectSection(index)}><span className="section-indicator">{index + 1}</span>{item}</button>)}<div className="facts-note"><ShieldCheck size={15} /><span><b>Profile context</b><small>{profile.mission ? "Mission and entered profile facts included" : "Add profile details for better assistance"}</small></span></div></aside>
+      <section className="editor-area">
+        <div className="editor-top"><div><span>SECTION {structured ? activeIndex + 1 : sections.indexOf(section) + 1} OF {sections.length}</span><b>{section}</b></div><div className="editor-top-actions"><button className="secondary-action ai-action" aria-expanded={aiOpen} disabled={aiLoading} onClick={() => setAiOpen((open) => !open)}><Sparkles size={14} />{draft.trim() ? "Revise with AI" : "Draft with AI"}</button><button className="secondary-action" disabled={saving || conflict} onClick={saveDraft}><Check size={15} />{saving ? "Saving…" : "Save draft"}</button></div></div>
+        {aiOpen && <div className="proposal-ai-panel">
+          <div className="proposal-ai-heading"><span><Sparkles size={15} /><b>AI section editor</b></span><button className="icon" aria-label="Close AI section editor" disabled={aiLoading} onClick={() => setAiOpen(false)}><X size={16} /></button></div>
+          <label htmlFor="proposal-ai-section">Section</label>
+          <select id="proposal-ai-section" value={structured ? activeIndex : sections.indexOf(section)} disabled={aiLoading} onChange={(event) => selectSection(Number(event.target.value))}>{sections.map((name, index) => <option key={`${name}-${index}`} value={index}>{name}</option>)}</select>
+          {!structured && <p>This proposal is stored as one text field. AI changes will replace the entire text shown, not a separately saved section.</p>}
+          <label htmlFor="proposal-ai-instruction">What would you like the AI to change?</label>
+          <textarea id="proposal-ai-instruction" maxLength={500} disabled={aiLoading} value={aiInstruction} onChange={(event) => setAiInstruction(event.target.value)} placeholder="For example: Emphasize our technology training programs and use a more personal tone." />
+          <div className="proposal-ai-actions"><span>Optional instructions · {aiInstruction.length}/500 · Review before applying</span><button className="action-primary" disabled={aiLoading || conflict || Boolean(error)} onClick={() => requestAiDraft(draft.trim() ? "revise" : "draft")}>{aiLoading ? "Working…" : draft.trim() ? "Generate revision" : "Generate draft"}</button></div>
+          {error && <p role="status">Resolve the workspace save error below before generating or applying a suggestion.</p>}
+          {aiError && <div className="ai-error" role="alert">{aiError}</div>}
+          {aiResult && <div className="ai-result"><div className="ai-result-title"><span><Sparkles size={14} /><b>AI suggestion: {aiResult.heading}</b></span><small>Review before use · not saved</small></div><div className="ai-generated-text">{aiResult.draft}</div><div className="ai-result-meta"><div><b>Profile facts referenced</b>{aiResult.factReferences.length ? aiResult.factReferences.map((fact) => <span key={fact}>• {fact}</span>) : <span>None cited</span>}</div><div><b>Questions to resolve</b>{aiResult.questions.length ? aiResult.questions.map((question) => <span key={question}>• {question}</span>) : <span>No questions returned</span>}</div>{aiResult.notes.map((note) => <span className="ai-note" key={note}>{note}</span>)}</div><div className="ai-result-actions"><button className="secondary-action" onClick={() => setAiResult(null)}>Dismiss</button><button className="action-primary" onClick={applyAiResult}>{aiResult.structured ? `Apply to ${aiResult.heading}` : "Replace displayed text"}</button></div></div>}
+        </div>}
+        {proposal.package && <div className="live-why"><b>Application checklist</b><ul className="live-evidence">{proposal.package.checklist.map((entry, index) => <li key={`${entry.item}-${index}`}><span><b>{entry.item}: {entry.status === "have" ? "you have this" : entry.status === "need" ? "needed" : "confirm"}</b> {entry.note}</span></li>)}</ul>{proposal.package.questions.length > 0 && <><b>Information to add before submitting</b><ul className="live-evidence">{proposal.package.questions.map((question, index) => <li key={index}>{question}</li>)}</ul></>}</div>}
+        {packageSections && !structured && <p role="status">This draft was revised as a complete document, so its original section layout is no longer available. The full revised text is shown below.</p>}
+        <div className="editor-toolbar"><button aria-label="Bold selected text" onClick={() => formatSelection("**")}><b>B</b></button><button aria-label="Italicize selected text" onClick={() => formatSelection("*")}><i>I</i></button><button aria-label="Format selection as list" onClick={() => formatSelection("- ")}>List</button><span /><button onClick={() => setHistoryOpen(true)}><Clock3 size={15} />Version history</button></div>
+        {structured ? structured.map((item, index) => <div key={`${item.heading}-${index}`}><b>{item.heading}</b><textarea ref={index === activeIndex ? editor : undefined} aria-label={`${item.heading} draft`} disabled={aiLoading} maxLength={30000 - (proposal.text.length - item.text.length)} value={item.text} onFocus={() => { if (activeIndex !== index) { setSelectedIndex(index); setAiResult(null); } }} onChange={(event) => { setSectionDraft(index, event.target.value); setReviewRequested(false); }} /></div>) : <textarea ref={editor} aria-label={`${section} draft`} disabled={aiLoading} maxLength={30000} value={draft} onChange={(event) => { setDraft(event.target.value); setReviewRequested(false); }} />}
+        <div className="editor-meta"><span>{draft.trim().split(/\s+/).filter(Boolean).length} words · Suggested limit 500</span><span><ShieldCheck size={13} /> Unverified claims flagged for review</span></div>
+        {error && <div className="ai-error" role="alert">{error} {conflict ? <button onClick={onReload}>Load latest saved version</button> : <button onClick={onSave}>Retry save</button>}</div>}
+        {!aiOpen && aiError && <div className="ai-error" role="alert">{aiError}</div>}
+        <div className="claim-warning"><LockKeyhole size={15} /><span><b>Needs your input</b><small>Confirm participant count, staffing commitments, and outcome targets before this section can be approved.</small></span><button onClick={() => setReviewRequested((current) => !current)}>{reviewRequested ? "Questions noted" : "Resolve items"}</button></div>
+        <div className="editor-bottom"><span role="status">{saving ? "Saving…" : error ? "Not saved" : dirty ? "Unsaved changes" : version ? "Saved workspace · shared with authorized organization members" : "No saved proposal yet"}</span><button className="action-primary" onClick={() => setReviewRequested(true)}><FileCheck2 size={15} />{reviewRequested ? "Questions noted" : "Flag questions"}</button></div>
+      </section>
+    </div>
+    {historyOpen && <div className="modal-backdrop" onClick={() => setHistoryOpen(false)}><section className="version-modal" role="dialog" aria-modal="true" aria-label="Draft history" onClick={(event) => event.stopPropagation()}><div><span><b>Draft history</b><small>Version snapshots exist only while this workspace is open.</small></span><button className="icon" aria-label="Close history" onClick={() => setHistoryOpen(false)}><X size={17} /></button></div>{versions.length ? versions.map((saved, index) => <button className="version-entry" key={`${index}-${saved.text.slice(0, 12)}`} onClick={() => { onChange(saved); setHistoryOpen(false); }}><b>Version {versions.length - index}</b><small>{saved.text.slice(0, 110)}{saved.text.length > 110 ? "…" : ""}</small></button>) : <p className="version-empty">No saved versions in this session.</p>}</section></div>}
   </>;
 }
 
@@ -146,53 +201,200 @@ function CalendarView() {
   </>;
 }
 
-function LandingPage({ onEnter }: { onEnter: () => void }) {
-  return <main className="landing-page">
-    <header className="landing-header"><a className="landing-brand" href="#top" aria-label="Goodgrant home"><i><b /><b /><b /></i><span>goodgrant<span>.</span></span></a><nav aria-label="Landing navigation"><a href="#approach">How it works</a><a href="#workspace-preview">Workspace</a></nav><button className="landing-entry" onClick={onEnter}>Open demo workspace <ArrowUpRight size={15} /></button></header>
-    <section className="landing-hero" id="top"><div className="landing-copy"><div className="landing-kicker"><i /> FUNDING OPERATIONS FOR NONPROFITS</div><h1>More time for your mission.<br /><em>Less time chasing grants.</em></h1><p>Bring discovery, proposal work, approvals, and deadlines into one calm, organized workspace for your whole team.</p><div className="landing-actions"><button className="landing-primary" onClick={onEnter}>Explore the demo <ArrowUpRight size={16} /></button><a href="#approach">See how it works <span>↓</span></a></div><div className="landing-trust"><ShieldCheck size={15} /><span>Human decisions stay with your team.</span><i /> <span>Demo access, no sign-in</span></div></div>
-      <div className="landing-visual" id="workspace-preview"><div className="visual-caption"><span>GOODGRANT WORKSPACE</span><i>DEMO DATA</i></div><div className="visual-window"><div className="visual-sidebar"><div className="visual-brand"><i><b /><b /><b /></i> goodgrant<span>.</span></div><div className="visual-org"><b>RY</b><span>Riverbend Youth<small>Nonprofit workspace</small></span></div><div className="visual-nav active"><Search size={13} /> Grant discovery</div><div className="visual-nav"><Activity size={13} /> Opportunity pipeline</div><div className="visual-nav"><FileText size={13} /> Proposal workspace</div><div className="visual-nav"><CalendarDays size={13} /> Funding calendar</div></div><div className="visual-main"><div className="visual-topline"><span>Workspace / Grant discovery</span><i>AM</i></div><div className="visual-title"><span>FUNDING INTELLIGENCE</span><b>Grant discovery</b><small>Matched to your organization profile</small></div><div className="visual-metrics"><div><small>New opportunities</small><b>24</b></div><div><small>Ready to review</small><b>8</b></div><div><small>Potential funding</small><b>$485k</b></div></div><div className="visual-list-head"><b>Matched opportunities</b><small>RANKED FOR FIT</small></div><div className="visual-grant"><i className="visual-mark coral">HHS</i><span><b>Youth Mentoring & Community Resilience</b><small>U.S. Department of Health & Human Services · due Nov 18</small></span><strong>94<small> match</small></strong></div><div className="visual-grant"><i className="visual-mark green">KFW</i><span><b>Community Leadership Fund</b><small>Kentucky Foundation for Women · due Dec 02</small></span><strong>87<small> match</small></strong></div><div className="visual-review"><Sparkles size={13} /><span><b>Why this match</b><small>Program fit · geography · funding range</small></span><i>›</i></div></div></div><div className="visual-footnote"><span><i /> Sample records are illustrative</span><span>01 / DISCOVER</span></div></div>
-    </section>
-    <section className="landing-proof" id="approach"><div><span>DISCOVER</span><b>Find relevant opportunities</b><p>Search supported sources and see why a grant may fit.</p></div><div><span>PREPARE</span><b>Build stronger applications</b><p>Bring verified organization facts into proposal work.</p></div><div><span>CONTROL</span><b>Keep people in charge</b><p>Review and approve before consequential actions.</p></div></section>
-    <section className="landing-bottom"><div><span>BUILT FOR THE WORK BEHIND THE MISSION</span><h2>One place to move funding forward.</h2><p>From the first opportunity review to a submission-ready package, keep your team&apos;s work visible and organized.</p></div><button onClick={onEnter}>Open the demo workspace <ArrowUpRight size={16} /></button></section>
-    <footer className="landing-footer"><span className="landing-brand"><i><b /><b /><b /></i><span>goodgrant<span>.</span></span></span><span>Funding clarity for mission-driven teams.</span><span>Demo environment · no authentication enabled</span></footer>
-  </main>;
-}
-
 export default function Home() {
-  const [enteredDemo, setEnteredDemo] = useState(false);
+  const router = useRouter();
+  const { user: account, loading: sessionLoading, error: sessionError, refresh: refreshSession } = useSession();
+  const savedTheme = useDashboardTheme();
+  const theme = savedTheme === "dark" ? "dark" : "light";
+  const [themeError, setThemeError] = useState("");
+  const [sessionActionError, setSessionActionError] = useState("");
+  useEffect(() => {
+    if (!account) return;
+    document.documentElement.dataset.dashboardTheme = theme;
+    return () => { delete document.documentElement.dataset.dashboardTheme; };
+  }, [account, theme]);
+  function changeTheme(value: DashboardTheme) {
+    try {
+      saveDashboardTheme(value);
+      setThemeError("");
+    } catch {
+      setThemeError("Your browser could not save the theme. Check your browser storage settings.");
+    }
+  }
   const [activeView, setActiveView] = useState("Grant discovery");
-  const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState("All eligibility");
-  const [selectedId, setSelectedId] = useState(grants[0].id);
-  const [approved, setApproved] = useState<string | null>(null);
   const [mobile, setMobile] = useState(false);
   const [organizationProfile, setOrganizationProfile] = useState<OrganizationProfileData>(emptyOrganizationProfile);
-  const [pipeline, setPipeline] = useState<PipelineItem[]>([]);
-  const [grantDetails, setGrantDetails] = useState<Record<string, GrantDetail>>({});
+  const [profileSaveError, setProfileSaveError] = useState("");
+  const [liveKeyword, setLiveKeyword] = useState("");
+  const [liveRun, setLiveRun] = useState(0);
+  const [liveCriteria, setLiveCriteria] = useState<PlanCriteria | null>(null);
+  const profileLoaded = useRef(false);
+  // The profile belongs to the signed-in organization and is stored in Aurora, so members share it and accounts never mix.
+  useEffect(() => {
+    if (!account?.id) return;
+    let cancelled = false;
+    profileLoaded.current = false;
+    localStorage.removeItem(PROFILE_STORAGE_KEY);
+    fetch("/api/profile", { cache: "no-store" })
+      .then((res) => { if (!res.ok) throw new Error("Could not load the organization profile."); return res.json(); })
+      .then((data) => {
+        if (cancelled) return;
+        setOrganizationProfile({ ...emptyOrganizationProfile, ...(data?.profile ?? {}) });
+        setProfileSaveError("");
+        profileLoaded.current = true;
+      })
+      .catch((error) => { if (!cancelled) setProfileSaveError(error instanceof Error ? error.message : "Could not load the organization profile."); });
+    const onUpdate = (event: Event) => {
+      const update = (event as CustomEvent<Record<string, unknown>>).detail;
+      setOrganizationProfile((current) => mergeProfileUpdate(current as unknown as Record<string, unknown>, update) as unknown as OrganizationProfileData);
+    };
+    window.addEventListener(PROFILE_UPDATE_EVENT, onUpdate);
+    return () => { cancelled = true; window.removeEventListener(PROFILE_UPDATE_EVENT, onUpdate); };
+  }, [account?.id]);
+  useEffect(() => {
+    if (!profileLoaded.current || account?.permissions.profile_edit === false) return;
+    const timer = setTimeout(() => {
+      fetch("/api/profile", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ profile: organizationProfile }) }).then((res) => {
+        if (!res.ok) throw new Error("Could not save the organization profile.");
+        setProfileSaveError("");
+      }).catch((error) => setProfileSaveError(error instanceof Error ? error.message : "Could not save the organization profile."));
+    }, 800);
+    return () => clearTimeout(timer);
+  }, [organizationProfile, account?.permissions.profile_edit]);
+  const pipelineStore = usePipeline(account?.id, account?.organizationId, Boolean(account?.permissions.pipeline));
+  const pipeline = pipelineStore.items;
+  const pipelineBusy = pipelineStore.phase !== "ready" || pipelineStore.dirty || pipelineStore.saving || Boolean(pipelineStore.error);
+  const [snapshot, setSnapshot] = useState<SavedSearch | null>(null);
+  const [restoredSearch, setRestoredSearch] = useState<SavedSearch | null>(null);
+  const [snapshotOwner, setSnapshotOwner] = useState("");
+  const currentSnapshotOwner = `${account?.id ?? ""}:${account?.organizationId ?? ""}`;
+  const currentSnapshot = snapshotOwner === currentSnapshotOwner ? snapshot : null;
+  const currentRestoredSearch = snapshotOwner === currentSnapshotOwner ? restoredSearch : null;
+  const [snapshotLoading, setSnapshotLoading] = useState(true);
+  const [snapshotError, setSnapshotError] = useState("");
+  const snapshotInteracted = useRef(false);
+  useEffect(() => {
+    if (!account?.id || !account.organizationId || !account.permissions.grant_search) return;
+    let active = true;
+    snapshotInteracted.current = false;
+    Promise.resolve().then(() => {
+      if (!active) return null;
+      if (!snapshotInteracted.current) { setSnapshot(null); setRestoredSearch(null); setSnapshotLoading(true); setSnapshotError(""); }
+      return fetch("/api/saved-searches", { cache: "no-store" });
+    }).then(async (response) => {
+      if (!response) return null;
+      const body = await response.json();
+      if (!response.ok) throw new Error(body.error || "Could not load saved searches.");
+      const list = z.object({ searches: z.array(z.object({ id: z.string().uuid() })) }).parse(body);
+      if (!list.searches.length) return null;
+      const saved = await fetch(`/api/saved-searches?id=${encodeURIComponent(list.searches[0].id)}`, { cache: "no-store" });
+      const data = await saved.json();
+      if (!saved.ok) throw new Error(data.error || "Could not load the most recent saved search.");
+      return SavedSearchSchema.parse(data.search);
+    }).then((search) => {
+      if (active && !snapshotInteracted.current) { setSnapshotOwner(currentSnapshotOwner); setSnapshot(search); setRestoredSearch(search); }
+    }).catch((error) => {
+      if (active && !snapshotInteracted.current) setSnapshotError(error instanceof Error ? error.message : "Could not load saved searches.");
+    }).finally(() => { if (active) setSnapshotLoading(false); });
+    return () => { active = false; };
+  }, [account?.id, account?.organizationId, account?.permissions.grant_search, currentSnapshotOwner]);
   const [studio, setStudio] = useState<StudioSession>(emptyStudioSession);
+  const [studioRun, setStudioRun] = useState(0);
+  const workspace = useProposalWorkspace(account?.id, account?.organizationId, Boolean(account?.permissions.grant_studio));
+  const { draft: workspaceDraft, phase: workspacePhase, error: workspaceError, edit: editWorkspace } = workspace;
+  const proposal: ProposalDraft = { ...workspace.draft, demo: false };
+  const [pendingTransfer, setPendingTransfer] = useState<DraftTransfer | null>(null);
+  const [transferMessage, setTransferMessage] = useState("");
+  const [proposalOpportunity, setProposalOpportunity] = useState<string | null>(null);
+  const proposalLibraryRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (proposalOpportunity && activeView === "Opportunity pipeline") proposalLibraryRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, [proposalOpportunity, activeView]);
+  function openSavedProposal(draft: ProposalWorkspaceDraft) {
+    if (workspace.phase !== "ready" || workspace.error) {
+      setTransferMessage("The proposal workspace is unavailable or has an unresolved save error. Resolve it before opening a saved copy.");
+      setActiveView("Proposal workspace");
+      return;
+    }
+    workspace.edit(draft);
+    setTransferMessage("Saved proposal opened in the shared workspace. Changes will be saved automatically.");
+    setActiveView("Proposal workspace");
+  }
+  useEffect(() => {
+    if (!account?.permissions.grant_studio || workspace.phase !== "ready" || !proposal.text.trim()) return;
+    const provideDraft = (event: Event) => {
+      const request = (event as CustomEvent<WorkspaceRequest>).detail;
+      const draft = { text: proposal.text, section: proposal.section, funder: proposal.funder, opportunity: proposal.title, ...(proposal.package ? { package: proposal.package } : {}) };
+      if (activeView !== "Proposal workspace" && !requestedWorkspaceSections(request.content, draft).length &&
+          !/\b(?:(?:current|my|this)\s+(?:full\s+)?proposal|proposal workspace)\b/i.test(request.content)) return;
+      request.receive(draft);
+    };
+    window.addEventListener(ASSISTANT_WORKSPACE_REQUEST_EVENT, provideDraft);
+    return () => window.removeEventListener(ASSISTANT_WORKSPACE_REQUEST_EVENT, provideDraft);
+  }, [account?.permissions.grant_studio, activeView, proposal.text, proposal.section, proposal.funder, proposal.title, proposal.package, workspace.phase]);
+  useEffect(() => {
+    if (!account?.permissions.grant_studio) return;
+    const apply = (event: Event) => {
+      const { revision, receive } = (event as CustomEvent<WorkspaceRevisionRequest>).detail;
+      const parsed = WorkspaceRevisionSchema.safeParse(revision);
+      if (!parsed.success) { receive({ error: "This revision is invalid. Ask the assistant to prepare it again." }); return; }
+      if (workspacePhase !== "ready" || workspaceError) { receive({ error: "The workspace is unavailable or has an unresolved save error. Open it and resolve the error first." }); return; }
+      const result = applyWorkspaceRevision(workspaceDraft, parsed.data);
+      if ("error" in result) { receive(result); return; }
+      editWorkspace(result.draft);
+      receive({ ok: true });
+    };
+    window.addEventListener(ASSISTANT_WORKSPACE_REVISION_EVENT, apply);
+    return () => window.removeEventListener(ASSISTANT_WORKSPACE_REVISION_EVENT, apply);
+  }, [account?.permissions.grant_studio, workspacePhase, workspaceError, workspaceDraft, editWorkspace]);
+  useEffect(() => {
+    if (!account?.id) return;
+    const accept = (transfer: DraftTransfer) => {
+      if (transfer.userId !== account.id || !account.permissions.grant_studio || !transfer.text || !transfer.section) return;
+      if (transfer.target === "studio") {
+        if (!window.confirm("Open this AI draft in Grant Studio? This will replace the current studio session.")) return;
+        setStudio({ ...emptyStudioSession, title: transfer.opportunity, funder: transfer.funder, proposalText: transfer.text });
+        setStudioRun((current) => current + 1);
+        setActiveView("Grant studio");
+      } else {
+        setPendingTransfer(transfer);
+        setActiveView("Proposal workspace");
+      }
+    };
+    const onDraft = (event: Event) => accept((event as CustomEvent<DraftTransfer>).detail);
+    window.addEventListener(ASSISTANT_DRAFT_EVENT, onDraft);
+    const stored = sessionStorage.getItem(ASSISTANT_DRAFT_KEY);
+    if (stored) {
+      sessionStorage.removeItem(ASSISTANT_DRAFT_KEY);
+      try {
+        const value = JSON.parse(stored);
+        if (value && typeof value.userId === "string" && typeof value.text === "string" && typeof value.section === "string" && typeof value.funder === "string" && typeof value.opportunity === "string" && (value.target === "studio" || value.target === "proposal")) accept(value);
+      } catch (error) {
+        console.error("Could not load assistant draft", error);
+      }
+    }
+    return () => window.removeEventListener(ASSISTANT_DRAFT_EVENT, onDraft);
+  }, [account?.id, account?.permissions.grant_studio]);
   const [searchPrompt, setSearchPrompt] = useState("");
   const [searchPlan, setSearchPlan] = useState<{ searchQuery: string; geography: string; fundingMin: number | null; fundingMax: number | null; deadlineDays: number | null; categories: string[]; funderTypes: string[]; rationale: string; uncertainties: string[] } | null>(null);
   const [searchAiError, setSearchAiError] = useState("");
   const [searchAiLoading, setSearchAiLoading] = useState(false);
-  const results = useMemo(() => grants.filter((grant) => `${grant.title} ${grant.funder} ${grant.category}`.toLowerCase().includes(query.toLowerCase()) && (filter === "All eligibility" || filter === grant.eligibility)), [query, filter]);
-  const selected = results.find((grant) => grant.id === selectedId) ?? results[0];
   const pageHeading = activeView === "Grant discovery" ? "Grant discovery" : activeView;
-  const liveViews = ["Live search", "Grant studio", "Opportunity pipeline"];
+  const liveViews = ["Live search", "Funding search", "Grant studio", "Opportunity pipeline"];
 
   function addToPipeline({ detail, fit }: LiveResult) {
-    setGrantDetails((current) => ({ ...current, [detail.id]: detail }));
-    setPipeline((current) => current.some((item) => item.id === detail.id) ? current : [...current, { id: detail.id, title: detail.title, funder: detail.funder, source: "Grants.gov", sourceUrl: detail.sourceUrl, deadline: detail.deadline, stage: "prospect", requestedAmount: null, awardedAmount: null, evidence: "", fitScore: fit.score, addedAt: new Date().toISOString().slice(0, 10) }]);
+    if (pipelineBusy || !account?.permissions.pipeline || pipeline.some((item) => item.id === detail.id)) return;
+    pipelineStore.edit([...pipeline, { id: detail.id, title: detail.title, funder: detail.funder, source: "Grants.gov", sourceUrl: detail.sourceUrl, deadline: detail.deadline, stage: "prospect", requestedAmount: null, awardedAmount: null, evidence: "", fitScore: fit.score, addedAt: new Date().toISOString().slice(0, 10), grantDetail: detail }]);
   }
 
   function openStudio(detail: GrantDetail) {
-    setGrantDetails((current) => ({ ...current, [detail.id]: detail }));
-    setStudio(sessionFromGrant(detail));
+    setStudio({ ...sessionFromGrant(detail), ...(pipeline.some((item) => item.id === detail.id) ? { opportunityId: detail.id } : {}) });
     setActiveView("Grant studio");
   }
 
   function openStudioFromPipeline(id: string) {
-    const detail = grantDetails[id];
-    if (detail) setStudio(sessionFromGrant(detail));
+    const detail = pipeline.find((item) => item.id === id)?.grantDetail;
+    if (detail) setStudio({ ...sessionFromGrant(detail), opportunityId: id });
     setActiveView("Grant studio");
   }
 
@@ -216,66 +418,97 @@ export default function Home() {
     }
   }
 
-  if (!enteredDemo) return <LandingPage onEnter={() => setEnteredDemo(true)} />;
+  if (sessionLoading) return <main className="shell" aria-busy="true" />;
+  if (sessionError) return <main className="p-8"><p role="alert">{sessionError}</p><button onClick={() => void refreshSession()}>Retry</button></main>;
+  if (!account) return <LandingPage onEnter={() => router.push("/login")} onSignup={() => router.push("/signup")} />;
+  const can = (permission: string) => account.permissions[permission] !== false;
+  const viewPermission: Record<string, string> = { "Grant discovery": "grant_search", "Live search": "grant_search", "Funding search": "grant_search", "Grant studio": "grant_studio", "Proposal workspace": "grant_studio", "Opportunity pipeline": "pipeline", "Submission tracker": "pipeline" };
+  const raiselyAllowed = account.role !== "user" && !account.impersonatedBy && Boolean(account.organizationId);
+  const visibleNav = nav.filter(({ name }) => (name !== "Raisely campaigns" || raiselyAllowed) && (!viewPermission[name] || can(viewPermission[name])));
+  const viewBlocked = Boolean(viewPermission[activeView]) && !can(viewPermission[activeView]);
+  const endSession = async (url: string, method: "POST" | "DELETE") => {
+    try {
+      setSessionActionError("");
+      const response = await fetch(url, { method });
+      if (!response.ok) throw new Error("The session could not be updated. Please try again.");
+      window.location.assign("/");
+    } catch (error) {
+      setSessionActionError(error instanceof Error ? error.message : "The session could not be updated. Please try again.");
+    }
+  };
+  const signOut = () => endSession("/api/auth/logout", "POST");
+  const stopImpersonating = () => endSession("/api/auth/impersonate", "DELETE");
+  const initialsOf = (value: string) => value.split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0]?.toUpperCase()).join("") || "?";
+  const roleLabel = account.role === "superadmin" ? "Super admin" : account.role === "admin" ? "Organization admin" : "Member";
 
   return <main className="shell">
-    <aside className={`sidebar ${mobile ? "sidebar-open" : ""}`}><div className="brand"><i><b /><b /><b /></i><span>goodgrant<span className="brand-period">.</span></span><button className="mobile-close icon" onClick={() => setMobile(false)} aria-label="Close navigation"><X size={18} /></button></div><button className="org-switch"><i>RH</i><span><b>Riverbend Youth</b><small>Nonprofit workspace</small></span><ChevronDown size={16} /></button><label className="nav-caption">WORKSPACE</label><nav>{nav.map(({ name, icon: Icon }) => <button key={name} className={`nav-item ${activeView === name ? "active" : ""}`} onClick={() => { setActiveView(name); setMobile(false); }}><Icon size={17} /><span>{name}</span>{name === "Opportunity pipeline" && <small>8</small>}</button>)}</nav><div className="sidebar-bottom"><label className="nav-caption">ORGANIZATION</label><button className={`nav-item ${activeView === "Organization profile" ? "active" : ""}`} onClick={() => { setActiveView("Organization profile"); setMobile(false); }}><Building2 size={17} /><span>Organization profile</span></button><button className="nav-item"><Users size={17} /><span>Team & permissions</span></button><button className="nav-item"><Settings2 size={17} /><span>Settings</span></button><div className="help"><b>Need a hand?</b><span>Our nonprofit team is here for you.</span><button>Visit help center <ArrowUpRight size={13} /></button></div><div className="account"><i>AM</i><span><b>Alex Morgan</b><small>Grant Manager</small></span><ChevronDown size={15} /></div></div></aside>
+    <aside className={`sidebar ${mobile ? "sidebar-open" : ""}`}><div className="brand"><i><b /><b /><b /></i><span>KonnectGrant<span className="brand-period">.</span></span><button className="mobile-close icon" onClick={() => setMobile(false)} aria-label="Close navigation"><X size={18} /></button></div><div className="org-switch"><i>{initialsOf(account.organizationName ?? "KonnectGrant")}</i><span><b>{account.organizationName ?? "KonnectGrant platform"}</b><small>Organization workspace</small></span></div><label className="nav-caption">WORKSPACE</label><nav>{visibleNav.map(({ name, icon: Icon }) => <button key={name} className={`nav-item ${activeView === name ? "active" : ""}`} onClick={() => { setActiveView(name); setMobile(false); }}><Icon size={17} /><span>{name}</span>{name === "Opportunity pipeline" && pipelineStore.phase === "ready" && <small>{pipeline.length}</small>}</button>)}</nav><div className="sidebar-bottom"><label className="nav-caption">ORGANIZATION</label><button className={`nav-item ${activeView === "Organization profile" ? "active" : ""}`} onClick={() => { setActiveView("Organization profile"); setMobile(false); }}><Building2 size={17} /><span>Organization profile</span></button>{account.role !== "user" && <button className={`nav-item ${activeView === "Team & permissions" ? "active" : ""}`} onClick={() => { setActiveView("Team & permissions"); setMobile(false); }}><Users size={17} /><span>Team & permissions</span></button>}{account.role === "superadmin" && <button className="nav-item" onClick={() => router.push("/superadmin")}><ShieldCheck size={17} /><span>Platform admin</span></button>}<button className={`nav-item ${activeView === "Settings" ? "active" : ""}`} onClick={() => { setActiveView("Settings"); setMobile(false); }}><Settings2 size={17} /><span>Settings</span></button><div className="help"><b>Need a hand?</b><span>Ask our AI about using KonnectGrant.</span><button onClick={() => { setMobile(false); openHelpCenter(); }}>Visit help center <ArrowUpRight size={13} /></button></div><button className="account" onClick={signOut} title="Sign out"><i>{initialsOf(account.name)}</i><span><b>{account.name}</b><small>{roleLabel} · Sign out</small></span></button></div></aside>
     {mobile && <button className="scrim" aria-label="Close navigation" onClick={() => setMobile(false)} />}
-    <section className="main"><header className="topbar"><button className="menu icon" onClick={() => setMobile(true)} aria-label="Open navigation"><Menu size={20} /></button><div className="crumb">Workspace <span>/</span> <b>{pageHeading}</b></div><div className="top-actions"><span className="demo"><i /> DEMO WORKSPACE</span><button className="icon notification" aria-label="Notifications"><Bell size={18} /><i /></button><span className="avatar">AM</span></div></header>
-      <div className="content">{activeView === "Grant discovery" ? <>
-        <div className="heading"><div><label><Sparkles size={14} /> FUNDING INTELLIGENCE</label><h1>{pageHeading}</h1><p>Find funding that moves your mission forward.</p></div><button className="source"><Globe2 size={16} /> Sources <b>2</b><ChevronDown size={14} /></button></div>
-        <div className="demo-notice"><ShieldCheck size={17} /><p><b>Demo workspace</b><span> Changes on these screens are illustrative and are not saved to an account.</span></p><button aria-label="Dismiss"><X size={15} /></button></div>
-        <section className="ai-search-panel"><div className="ai-search-heading"><span><Sparkles size={16} /><b>AI search planner</b></span><small>Uses profile context · AI provider required</small></div><div className="ai-search-controls"><textarea aria-label="Describe your funding search" rows={2} maxLength={1000} value={searchPrompt} onChange={(event) => setSearchPrompt(event.target.value)} placeholder="Describe the funding you need, for example: youth mentoring grants in Kentucky, $25k–$150k, due in the next 90 days." /><button className="action-primary" onClick={planGrantSearch} disabled={searchAiLoading || searchPrompt.trim().length < 3}><Sparkles size={15} />{searchAiLoading ? "Planning…" : "Plan search"}</button></div>{searchAiError && <p className="ai-error" role="alert">{searchAiError}</p>}{searchPlan && <div className="search-plan"><div className="search-plan-top"><div><b>Suggested criteria</b><small>Review the interpretation before applying it to the demo index.</small></div><button className="secondary-action" onClick={() => { setQuery(searchPlan.searchQuery); setSearchPlan(null); }}>Use keywords in demo search</button></div><div className="search-criteria"><span><b>Terms</b>{searchPlan.searchQuery}</span>{searchPlan.geography && <span><b>Geography</b>{searchPlan.geography}</span>}{(searchPlan.fundingMin !== null || searchPlan.fundingMax !== null) && <span><b>Funding band</b>{searchPlan.fundingMin === null ? "No minimum" : `$${searchPlan.fundingMin.toLocaleString()}`} – {searchPlan.fundingMax === null ? "No maximum" : `$${searchPlan.fundingMax.toLocaleString()}`}</span>}{searchPlan.deadlineDays && <span><b>Deadline</b>Within {searchPlan.deadlineDays} days</span>}{searchPlan.categories.map((category) => <span key={category}><b>Category</b>{category}</span>)}</div><p>{searchPlan.rationale}</p>{searchPlan.uncertainties.length > 0 && <small className="search-uncertainty">Confirm: {searchPlan.uncertainties.join(" · ")}</small>}<div className="demo-only-note">Applying terms searches the illustrative records on this screen only. Live Grants.gov search is not yet connected to this control.</div></div>}</section>
-        <div className="metrics"><article><label>New opportunities<Search size={16} /></label><strong>24</strong><small className="up">↑ 18% <span>vs. last month</span></small></article><article><label>Ready to review<FileCheck2 size={16} /></label><strong>8</strong><small>Across 3 programs</small></article><article><label>Potential funding<Gauge size={16} /></label><strong>$485k</strong><small>Estimated · not awarded</small></article><article><label>Next deadline<CalendarDays size={16} /></label><strong>22 <em>days</em></strong><small>Youth Resilience · Nov 18</small></article></div>
-        <div className="workspace"><section className="results"><div className="section-title"><div><h2>Matched opportunities</h2><p>Ranked against your verified organization profile</p></div><button onClick={() => setActiveView("Opportunity pipeline")}>View all <ArrowUpRight size={15} /></button></div><div className="toolbar"><label className="search"><Search size={17} /><input placeholder="Search grants, funders, or keywords" value={query} onChange={(event) => setQuery(event.target.value)} /><kbd>/</kbd></label><label className="filter"><Filter size={15} /><select value={filter} onChange={(event) => setFilter(event.target.value)} aria-label="Filter eligibility"><option>All eligibility</option><option>Eligible</option><option>Needs verification</option><option>Potentially eligible</option></select><ChevronDown size={14} /></label><button className="filter-button"><SlidersHorizontal size={17} /><span>Filters</span><b>2</b></button></div><div className="grant-list">{results.length ? results.map((grant) => <button key={grant.id} className={`grant ${selected?.id === grant.id ? "chosen" : ""}`} onClick={() => setSelectedId(grant.id)}><i className={`funder ${grant.tone}`}>{grant.initials}</i><span className="grant-copy"><small>{grant.funder}</small><b>{grant.title}</b><span>{grant.category}<i />{grant.amount}</span><small className="eligibility"><i />{grant.eligibility}</small></span><span className="grant-aside"><Score value={grant.score} /><span><b>{grant.days} days</b><small>{grant.deadline}</small></span></span></button>) : <div className="empty"><Search size={22} /><b>No opportunities match</b><span>Adjust your search or eligibility filter.</span></div>}</div><div className="list-footer">Showing {results.length} of 24 opportunities<button onClick={() => setActiveView("Opportunity pipeline")}>Load more <ChevronDown size={14} /></button></div></section>
-          <aside className="review">{selected ? <>
-            <div className="review-top"><label>OPPORTUNITY REVIEW</label><button className="icon"><ChevronDown size={16} /></button></div>
-            <i className={`funder large ${selected.tone}`}>{selected.initials}</i>
-            <small className="funder-name">{selected.funder}</small>
-            <h2>{selected.title}</h2>
-            <p className="description">{selected.description}</p>
-            <div className="details">
-              <span>Funding range<b>{selected.amount}</b></span>
-              <span>Application deadline<b>{selected.deadline}</b></span>
-              <span>Geography<b>{selected.location}</b></span>
-              <span>Opportunity ID<b>{selected.id}</b></span>
-            </div>
-            <div className="match">
-              <div className="match-head">
-                <Sparkles size={15} /><span><b>Why this match</b><small>Score breakdown</small></span><strong>{selected.score}<small>/100</small></strong>
-              </div>
-              <div className="bars">
-                <span>Mission & program fit<i><b style={{ width: `${selected.score - 2}%` }} /></i><strong>25/25</strong></span>
-                <span>Geographic eligibility<i><b style={{ width: "90%" }} /></i><strong>14/15</strong></span>
-                <span>Funding fit<i><b style={{ width: "85%" }} /></i><strong>9/10</strong></span>
-              </div>
-              <div className="evidence">{selected.evidence.map((entry) => <span key={entry}><Check size={13} />{entry}</span>)}</div>
-            </div>
-            <div className="verify">
-              <b><LockKeyhole size={15} /> Human verification needed</b>
-              <p>{selected.missing}</p>
-            </div>
-            {approved === selected.id ? <div className="approved"><Check size={16} /><span><b>Added to your pipeline</b><small>Confirm requirements with your team next.</small></span></div> : <div className="review-actions">
-              <button onClick={() => setApproved(selected.id)}><Plus size={16} /> Approve & start project</button>
-              <button aria-label="Save opportunity"><FileText size={17} /></button>
-            </div>}
-            <p className="approval-note"><ShieldCheck size={13} /> Final proposals and submissions require authorized human review.</p>
-            <button className="source-link">View official source <ArrowUpRight size={14} /></button>
-          </> : <div className="empty-review"><FileText size={22} /><b>Select an opportunity</b><span>Review fit and requirements here.</span></div>}</aside>
-        </div>
+    <section className="main"><header className="topbar"><button className="menu icon" onClick={() => setMobile(true)} aria-label="Open navigation"><Menu size={20} /></button><div className="crumb">Workspace <span>/</span> <b>{pageHeading}</b></div><div className="top-actions">{account.impersonatedBy && <span className="demo"><i /> Viewing as {account.name} · <button onClick={stopImpersonating} style={{ textDecoration: "underline" }}>Exit</button></span>}<PlanNotification /><span className="avatar">{initialsOf(account.name)}</span></div></header>
+      <div className="content">{sessionActionError && <p className="ai-error" role="alert">{sessionActionError}</p>}{profileSaveError && <p className="ai-error" role="alert">{profileSaveError}</p>}{activeView !== "Proposal workspace" && workspace.error && <p className="ai-error" role="alert">{workspace.error} <button onClick={() => setActiveView("Proposal workspace")}>Open Proposal workspace</button></p>}{pendingTransfer?.target === "proposal" && !account.organizationId && <p className="ai-error" role="alert">This account has no organization for saving proposals.</p>}{pendingTransfer?.target === "proposal" && account.organizationId && workspace.phase === "loading" && <p role="status">Loading the saved proposal before transferring the draft…</p>}
+      {account.permissions.pipeline && ["Grant discovery", "Live search", "Opportunity pipeline", "Submission tracker"].includes(activeView) && (!account.organizationId ? <p className="ai-error" role="alert">This account has no organization for saving the pipeline.</p> : pipelineStore.error ? <div className="ai-error" role="alert">{pipelineStore.error} {pipelineStore.dirty && !pipelineStore.conflict && <button onClick={() => void pipelineStore.save()}>Retry saving</button>} <button onClick={() => { if (!pipelineStore.dirty || window.confirm("Reloading will discard your unsaved pipeline changes. Continue?")) pipelineStore.reload(); }}>Reload saved pipeline</button></div> : pipelineStore.phase === "loading" ? <p role="status">Loading saved pipeline…</p> : pipelineStore.dirty || pipelineStore.saving ? <p role="status">Saving pipeline changes…</p> : null)}
+      {activeView === "Grant discovery" && !viewBlocked ? <>
+        <div className="heading"><div><label><Sparkles size={14} /> FUNDING INTELLIGENCE</label><h1>{pageHeading}</h1><p>Find funding for your nonprofit or business.</p></div></div>
+        <OpportunityUpload key={`${account.id}:${account.organizationId}`} allowed={Boolean(account.permissions.grant_studio)} profile={profileForAi(organizationProfile)} onOpenStudio={({ title, funder, text }) => {
+          if (!account.permissions.grant_studio) return;
+          if ((studio.title || studio.funder || studio.rfpText || studio.proposalText || studio.analysis || studio.review || studio.loi || Object.keys(studio.drafts).length) && !window.confirm("Open this announcement in Grant Studio? This replaces the current studio session.")) return;
+          setStudio({ ...emptyStudioSession, title, funder, rfpText: text });
+          setStudioRun((current) => current + 1);
+          setActiveView("Grant studio");
+        }} />
+        <section className="ai-search-panel"><div className="ai-search-heading"><span><Sparkles size={16} /><b>AI search planner</b></span><small>Uses profile context · AI provider required</small></div><div className="ai-search-controls"><textarea aria-label="Describe your funding search" rows={2} maxLength={1000} value={searchPrompt} onChange={(event) => setSearchPrompt(event.target.value)} placeholder="Describe the funding you need, for example: youth mentoring grants in Kentucky, $25k–$150k, due in the next 90 days." /><button className="action-primary" onClick={planGrantSearch} disabled={searchAiLoading || searchPrompt.trim().length < 3}><Sparkles size={15} />{searchAiLoading ? "Planning…" : "Plan search"}</button></div>{searchAiError && <p className="ai-error" role="alert">{searchAiError}</p>}{searchPlan && <div className="search-plan"><div className="search-plan-top"><div><b>Suggested criteria</b><small>Review the interpretation, then search real Grants.gov listings and community funders with these keywords.</small></div><button className="action-primary" onClick={() => { snapshotInteracted.current = true; setLiveKeyword(searchPlan.searchQuery); setLiveCriteria({ categories: searchPlan.categories, geography: searchPlan.geography, fundingMin: searchPlan.fundingMin, fundingMax: searchPlan.fundingMax, deadlineDays: searchPlan.deadlineDays }); setLiveRun((n) => n + 1); setActiveView("Live search"); }}><Search size={15} /> Search live data with these keywords</button></div><div className="search-criteria"><span><b>Terms</b>{searchPlan.searchQuery}</span>{searchPlan.geography && <span><b>Geography</b>{searchPlan.geography}</span>}{(searchPlan.fundingMin !== null || searchPlan.fundingMax !== null) && <span><b>Funding band</b>{searchPlan.fundingMin === null ? "No minimum" : `$${searchPlan.fundingMin.toLocaleString()}`} – {searchPlan.fundingMax === null ? "No maximum" : `$${searchPlan.fundingMax.toLocaleString()}`}</span>}{searchPlan.deadlineDays && <span><b>Deadline</b>Within {searchPlan.deadlineDays} days</span>}{searchPlan.categories.map((category) => <span key={category}><b>Category</b>{category}</span>)}</div><p>{searchPlan.rationale}</p>{searchPlan.uncertainties.length > 0 && <small className="search-uncertainty">Confirm: {searchPlan.uncertainties.join(" · ")}</small>}</div>}</section>
+        <DiscoveryResults snapshot={currentSnapshot} loading={Boolean(account.organizationId) && snapshotLoading} error={account.organizationId ? snapshotError : "This account has no organization for saved searches."} pipeline={pipeline} pipelineBusy={pipelineBusy} canPipeline={Boolean(account.permissions.pipeline)} onAddFederal={addToPipeline} onAddWeb={(item) => {
+          if (pipelineBusy || !account.permissions.pipeline) return;
+          const id = `web:${item.url}`;
+          if (pipeline.some((entry) => entry.id === id)) return;
+          const deadline = item.reportedDeadline && z.iso.date().safeParse(item.reportedDeadline).success ? item.reportedDeadline : null;
+          pipelineStore.edit([...pipeline, { id, title: item.name, funder: item.funder, source: "Funder website", sourceUrl: item.url, deadline, stage: "prospect", requestedAmount: null, awardedAmount: null, evidence: "", fitScore: null, addedAt: new Date().toISOString().slice(0, 10) }]);
+        }} onSearch={() => setActiveView("Live search")} />
       </> : <>
-        <div className="heading"><div><label><Sparkles size={14} /> FUNDING OPERATIONS</label><h1>{pageHeading}</h1><p>{activeView === "Overview" ? "Your team's funding work, in one place." : activeView === "Live search" ? "Search real federal opportunities and see how well each fits." : activeView === "Grant studio" ? "Analyze requirements, draft with an AI coach, and stress-test your proposal." : activeView === "Opportunity pipeline" ? "Track every opportunity from prospect to decision." : "Move grant opportunities forward with clarity and control."}</p></div></div>
-        {!liveViews.includes(activeView) && <div className="demo-notice"><ShieldCheck size={17} /><p><b>Demo workspace</b><span> Changes on these screens are illustrative and are not saved to an account.</span></p><button aria-label="Dismiss"><X size={15} /></button></div>}
-        {activeView === "Overview" && <OverviewView goTo={setActiveView} />}
-        {activeView === "Live search" && <LiveSearch profile={profileForAi(organizationProfile)} pipelineIds={pipeline.map((item) => item.id)} onAdd={addToPipeline} onOpenStudio={openStudio} />}
-        {activeView === "Opportunity pipeline" && <PipelineBoard items={pipeline} onChange={setPipeline} onFind={() => setActiveView("Live search")} onOpenStudio={openStudioFromPipeline} />}
-        {activeView === "Grant studio" && <GrantStudio profile={profileForAi(organizationProfile)} session={studio} onChange={setStudio} />}
-        {activeView === "Proposal workspace" && <ProposalView profile={profileForAi(organizationProfile)} />}
-        {activeView === "Submission tracker" && <SubmissionView />}
+        <div className="heading"><div><label><Sparkles size={14} /> FUNDING OPERATIONS</label><h1>{pageHeading}</h1><p>{activeView === "Overview" ? "Your team's funding work, in one place." : activeView === "Live search" ? "Search real federal opportunities and see how well each fits." : activeView === "Funding search" ? "Share your website and let AI agents search grants, investors, and similar funded companies." : activeView === "Grant studio" ? "Analyze requirements, draft with an AI coach, and stress-test your proposal." : activeView === "Opportunity pipeline" ? "Track every opportunity from prospect to decision." : activeView === "Team & permissions" ? "Add team members and choose which features they can use." : activeView === "Settings" ? "Your account details, feature access, and session." : "Move grant opportunities forward with clarity and control."}</p></div><button className="action-primary" onClick={() => openAssistant()}><Sparkles size={15} /> Ask AI assistant</button></div>
+        {false && !liveViews.includes(activeView) && <div className="demo-notice"><ShieldCheck size={17} /><p><b>Demo workspace</b><span> Changes on these screens are illustrative and are not saved to an account.</span></p><button aria-label="Dismiss"><X size={15} /></button></div>}
+        {viewBlocked && <div className="demo-notice"><ShieldCheck size={17} /><p><b>Access turned off</b><span> Your administrator has not enabled this feature for your account.</span></p></div>}
+        {!viewBlocked && activeView === "Overview" && (account.permissions.pipeline && account.organizationId ? <OverviewDashboard name={account.name} refreshKey={pipelineStore.version} pending={pipelineStore.dirty || pipelineStore.saving} goTo={setActiveView} /> : <p className="live-hint">Live overview data needs pipeline access and an organization. Ask an organization admin to enable it.</p>)}
+        {activeView === "Raisely campaigns" && raiselyAllowed && <RaiselyCampaigns />}
+        {!viewBlocked && activeView === "Opportunity pipeline" && <AwardTracker allowAi={can("ai_assistant")} />}
+        {!viewBlocked && activeView === "Grant studio" && <GrantStudio key={studioRun} profile={profileForAi(organizationProfile)} session={studio} onChange={setStudio} opportunities={account.permissions.pipeline ? pipeline : []} canStore={Boolean(account.organizationId)} onOpenProposal={openSavedProposal} />}
+        {!viewBlocked && activeView === "Proposal workspace" && transferMessage && <p role="status">{transferMessage}</p>}
+        {!viewBlocked && activeView === "Proposal workspace" && pendingTransfer?.userId === account.id && <div className="demo-notice"><ShieldCheck size={17} /><p><b>Proposal ready: {pendingTransfer.opportunity || pendingTransfer.section}</b><span> Review and confirm to open it. This replaces the shared active workspace draft; save a copy of that draft first if you need to keep it.</span>{pendingTransfer.package?.sections && <span> Sections: {pendingTransfer.package.sections.map((item) => item.heading).join(", ")}.</span>}</p><button disabled={workspace.phase !== "ready" || Boolean(workspace.error)} onClick={() => { workspace.edit(workspaceDraftFromTransfer(pendingTransfer)); setPendingTransfer(null); setTransferMessage("Proposal opened in the workspace. Changes will be saved automatically."); }}>Replace shared draft and open</button><button onClick={() => setPendingTransfer(null)}>Keep current draft</button></div>}
+        {!viewBlocked && activeView === "Proposal workspace" && (!account.organizationId
+          ? <p className="ai-error" role="alert">This account has no organization for saving proposals.</p>
+          : workspace.phase === "loading"
+            ? <p role="status">Loading saved proposal…</p>
+            : workspace.phase === "error"
+              ? <div className="ai-error" role="alert">{workspace.error} <button onClick={workspace.reload}>Retry loading</button></div>
+              : <><ProposalLibrary key={workspace.draft.opportunityId ?? "unlinked"} draft={workspace.draft} opportunities={account.permissions.pipeline ? pipeline : []} onOpen={openSavedProposal} /><ProposalView key={`${proposal.title}:${proposal.section}`} profile={profileForAi(organizationProfile)} proposal={proposal}
+                  onChange={(draft) => workspace.edit({ text: draft.text, title: draft.title, funder: draft.funder, section: draft.section, ...(draft.opportunityId ? { opportunityId: draft.opportunityId } : {}), ...(draft.package ? { package: draft.package } : {}) })}
+                  onSave={() => { void workspace.save(); }} saving={workspace.saving} dirty={workspace.dirty} version={workspace.version} error={workspace.error} conflict={workspace.conflict}
+                  onReload={() => { if (window.confirm("Loading the latest saved version will discard your unsaved edits. Copy them first if needed. Continue?")) workspace.reload(); }} /></>)}
         {activeView === "Funding calendar" && <CalendarView />}
-        {activeView === "Organization profile" && <OrganizationProfile profile={organizationProfile} onChange={setOrganizationProfile} />}
+        {activeView === "Organization profile" && <><fieldset disabled={!can("profile_edit")} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}><OrganizationProfile profile={organizationProfile} onChange={setOrganizationProfile} /></fieldset>{can("grant_studio") && account.organizationId && <ProposalLibrary key={workspace.draft.opportunityId ?? "unlinked"} draft={workspace.phase === "ready" ? workspace.draft : undefined} opportunities={account.permissions.pipeline ? pipeline : []} onOpen={openSavedProposal} />}</>}
+        {!viewBlocked && activeView === "Funding search" && <BusinessFunding profile={organizationProfile} aiProfile={profileForAi(organizationProfile)} canEditProfile={can("profile_edit")} pipelineIds={pipeline.map((item) => item.id)} onApplySuggestions={(patch) => setOrganizationProfile((current) => ({ ...current, ...patch }))} onTrack={(item) => { if (pipelineBusy || !account.permissions.pipeline) return; if (pipeline.some((entry) => entry.id === item.id)) return; pipelineStore.edit([...pipeline, item]); }} />}
+        {activeView === "Team & permissions" && (account.role !== "user" ? <AdminConsole scope="admin" embedded /> : <p className="live-hint">Only organization administrators can manage the team.</p>)}
+        {activeView === "Settings" && <SettingsView account={account} roleLabel={roleLabel} goTo={setActiveView} onSignOut={signOut} theme={theme} onThemeChange={changeTheme} themeError={themeError || (savedTheme === "unavailable" ? "Your browser could not read the saved theme. Check your browser storage settings." : "")} />}
       </>}
-        <footer><span><Activity size={14} /> Demo data · not refreshed from live sources</span><span>Source integrations require configuration</span><button>Feedback</button></footer>
+        {account.permissions.pipeline && <div hidden={activeView !== "Opportunity pipeline"}><PipelineBoard key={`${account.id}:${account.organizationId}`} items={pipeline} onChange={pipelineStore.edit} busy={pipelineBusy} onFind={() => setActiveView("Live search")} onOpenStudio={openStudioFromPipeline} onOpenProposals={can("grant_studio") && account.organizationId ? (id) => { if (id === proposalOpportunity) proposalLibraryRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }); else setProposalOpportunity(id); } : undefined} />{activeView === "Opportunity pipeline" && proposalOpportunity && can("grant_studio") && account.organizationId && <div ref={proposalLibraryRef}><ProposalLibrary key={proposalOpportunity} filterOpportunityId={proposalOpportunity} draft={workspace.phase === "ready" ? { ...workspace.draft, opportunityId: proposalOpportunity } : undefined} opportunities={pipeline} onOpen={openSavedProposal} /></div>}</div>}
+        {account.permissions.pipeline && account.organizationId && pipelineStore.phase === "ready" && <div hidden={activeView !== "Submission tracker"}><SubmissionTracker key={`${account.id}:${account.organizationId}`} items={pipeline} busy={pipelineBusy} onChange={pipelineStore.edit} onFind={account.permissions.grant_search ? () => setActiveView("Live search") : undefined} /></div>}
+        {can("grant_search") && <div hidden={activeView !== "Live search"}><LiveSearch key={`${account.id}:${account.organizationId}:${liveRun}:${currentRestoredSearch ? "restored" : "empty"}`} initialKeyword={liveKeyword} initialCriteria={liveCriteria} restoredSearch={currentRestoredSearch} onSnapshot={(search) => { snapshotInteracted.current = true; setSnapshotError(""); if (search) { setSnapshotOwner(currentSnapshotOwner); setSnapshot(search); } }} pipelineBusy={pipelineBusy || !account.permissions.pipeline} profile={profileForAi(organizationProfile)} pipelineIds={pipeline.map((item) => item.id)} onAdd={addToPipeline} onOpenStudio={openStudio} onOpenProposal={(draft) => {
+          if (!account.permissions.grant_studio) return "Proposal workspace access is required. Ask your administrator to enable Grant Studio access.";
+          if (!account.organizationId) return "This account has no organization for saving proposals.";
+          if (workspace.phase === "loading") return "The Proposal workspace is still loading. Please try again.";
+          if (workspace.phase === "error" || workspace.error) return "The Proposal workspace could not be loaded or saved. Open it to resolve the error, then return to this proposal.";
+          const transfer: DraftTransfer = { ...draft, userId: account.id, target: "proposal" };
+          if ((workspace.version > 0 || workspace.dirty || workspace.saving || workspace.draft.text.trim()) &&
+              !window.confirm("Open this proposal? It will replace your organization's shared active workspace draft. Save a copy of the current draft first if you need to keep it.")) {
+            return "Transfer canceled. Your current workspace draft was not changed.";
+          }
+          workspace.edit(workspaceDraftFromTransfer(transfer));
+          setPendingTransfer(null);
+          setTransferMessage("Proposal opened in the workspace. Changes will be saved automatically.");
+          setActiveView("Proposal workspace");
+          return null;
+        }} /></div>}
+        <footer><span><Activity size={14} /> Search snapshots are not automatically refreshed</span><span>Source integrations require configuration</span></footer>
       </div></section>
   </main>;
 }
@@ -302,5 +535,14 @@ function profileForAi(profile: OrganizationProfileData): AiOrganizationProfile {
     serviceScope: profile.serviceScope,
     populationGroups: profile.populationGroups,
     faithBased: profile.faithBased,
+    entityKind: profile.entityKind,
+    website: profile.website,
+    industry: profile.industry,
+    businessStage: profile.businessStage,
+    businessModel: profile.businessModel,
+    annualRevenue: profile.annualRevenue,
+    fundingTypes: profile.fundingTypes,
+    checkSize: profile.checkSize,
+    ownership: profile.ownership,
   };
 }

@@ -1,6 +1,6 @@
 # Goodgrant
 
-Standalone grant-operations application for nonprofit teams. It is separate from the wellness app in the parent workspace.
+Standalone funding-operations application for nonprofit teams and businesses. It is separate from the wellness app in the parent workspace.
 
 ## Current status
 
@@ -9,6 +9,14 @@ Implemented: responsive discovery/review workbench and nonprofit profile editor;
 Demo only: dashboard metrics, opportunity cards, profile values, and proposal work are browser/session state. AI results are suggestions and must be reviewed before insertion. Search-plan criteria currently filter only illustrative records. Public landing access has no authentication; this is temporary and not suitable for production.
 
 Not implemented: login/sign-up UI, invitations, persisted profile/proposal records, document/OCR, background jobs/notifications, super-admin console, submission integrations, award verification, and deployment monitoring.
+
+## Business funding search
+
+- The **Funding search** view lets a business or nonprofit paste its website URL. An AI provider reads the public page text and suggests profile fields (industry, stage, products, customers, location, founded year, employees, revenue). Suggestions fill empty profile fields only and are labeled as AI suggestions to confirm.
+- `POST /api/business/website` fetches the page with SSRF-safe HTTPS-only fetching and returns validated profile suggestions.
+- `POST /api/business/funding` runs three web-research agents: grants and funding programs, investors and funders, and similar companies that raised money or grants. Every result must come from a cited page, the page is opened, and the page must mention the organization. Grant eligibility is decided by code from the page text; grants the profile does not qualify for are hidden. Results can be tracked in the opportunity pipeline.
+- Business profiles add entity kind, industry, stage, business model, annual revenue, funding types sought, target check size, and ownership/certification fields. Eligibility rules now treat for-profit businesses and nonprofits separately (for-profit-only, nonprofit-only, and mixed listings).
+- Investor and peer results are AI-found leads from public web pages, not licensed database records. Amounts, check sizes, and rounds reported by AI must be confirmed on the source page. No Crunchbase, PitchBook, or AngelList key is required or connected.
 
 ## Aurora connection
 
@@ -52,6 +60,8 @@ For deployment, prefer AWS Secrets Manager or an equivalent secret store. Use Au
 ## Security and limitations
 
 - Organization-owned rows carry `tenant_id`; RLS policies check transaction-scoped user/tenant context and active membership.
+- Business funding research uses configured AI web search. Results are returned only after their cited pages are fetched and checked. Missing AI configuration, quota limits, and failures return explicit errors; nothing is assumed.
+- Ownership/certification and business revenue fields are self-reported. They are not verified against any registry.
 - `src/lib/db.ts` uses transaction-local PostgreSQL settings so pooled connections do not retain request context.
 - OIDC is verified using remote JWKS with issuer and audience checks. Aurora provides a database, not sign-in; an identity service is still required.
 - The migration is a starting schema and has not been applied or integration-tested against this cluster. Verify SQL and privileges on the target Aurora PostgreSQL version before production use.

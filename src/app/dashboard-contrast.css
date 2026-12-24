@@ -1,0 +1,84 @@
+/* Keep supporting text readable on both the white and dark-green dashboard surfaces. */
+html:not([data-dashboard-theme="dark"]) .shell{
+  --muted:#52665c;
+}
+
+.shell :is(
+  .live-card-title>small,.pipeline-card-main>small,.live-facts,.live-summary,
+  .live-why summary,.live-evidence li,.live-components span,.live-components em,
+  .live-missing,.live-eligibility-text,.live-source
+){font-size:12px;line-height:1.55}
+.shell .live-components span small{font-size:12px}
+.shell .live-evidence q{font-size:12px;opacity:1}
+.shell .live-hidden{opacity:1}
+.shell .eligibility-chip{font-size:11px;white-space:normal}
+.shell .score-ring small{font-size:10px}
+
+html:not([data-dashboard-theme="dark"]) .shell :is(
+  .nav-caption,.crumb,.crumb span,.heading label,.metrics article label,.metrics article>strong em,
+  .metrics article>small:not(.up),.metrics article>small span,.section-title p,.search kbd,
+  .grant-copy>small:first-child,.grant-copy>span:not(.eligibility),.score-ring small,
+  .grant-aside>span small,.list-footer,.review-top label,.funder-name,.description,
+  .details span,.match-head>span small,.match-head>strong small,.approval-note,
+  .empty,.empty-review,.empty-review span,.empty span,footer,.overview-intro p,
+  .view-summary p,.eyebrow-label,.surface-heading p,.compact-project>div:nth-child(2)>span,
+  .date-tile small,.attention-row>span small,.recommendation>div:nth-child(2)>span,
+  .recommendation p,.summary-number span,.pipeline-stages span,.table-heading,
+  .project-cell>span>small,.owner-cell,.deadline-cell,.progress-cell>small,.demo-footnote,
+  .proposal-sections>label,.facts-note small,.editor-top>div>span,.editor-meta,
+  .editor-bottom>span,.tracker-stats article span,.tracker-stats article small,
+  .tabs button:not(.active),.submission-main>span,.calendar-week>span,.calendar-day.outside>b,
+  .agenda-row>span small,.version-modal>div:first-child small,.version-empty,
+  .version-entry>span,.version-entry>small,.calendar-empty,.profile-page-heading p,
+  .profile-section-title p,.profile-fields label>small,.profile-form-footer>span,
+  .profile-aside-title>span,.profile-completeness>p,.preview-banner>span,
+  .preview-content>span,.preview-content>div>p,.preview-privacy,.profile-side-note small,
+  .ai-search-heading>small,.ai-result-title>small,.search-plan-top small,
+  .ai-result-meta>div>span,.demo-only-note,.live-meta,.live-card-title>small,
+  .pipeline-card-main>small,.live-facts,.live-summary,.live-components span,
+  .live-components span small,.live-components em,.live-evidence li,.live-eligibility-text,
+  .studio-usage,.studio-step-title p,.studio-hint,.coverage-bar small,.requirement>p,
+  .requirement-head small,.draft-facts,.reviewer-chips small,.finding em,.finding small,
+  .requested,.evidence-note,.readiness-level small
+){color:#4d6257}
+
+html[data-dashboard-theme="dark"] .shell :is(
+  .nav-caption,.crumb,.crumb span,.heading label,.metrics article label,.metrics article>strong em,
+  .metrics article>small:not(.up),.metrics article>small span,.section-title p,.search kbd,
+  .grant-copy>small:first-child,.grant-copy>span:not(.eligibility),.score-ring small,
+  .grant-aside>span small,.list-footer,.review-top label,.funder-name,.description,
+  .details span,.match-head>span small,.match-head>strong small,.approval-note,
+  .empty,.empty-review,.empty-review span,.empty span,footer,.overview-intro p,
+  .view-summary p,.eyebrow-label,.surface-heading p,.compact-project>div:nth-child(2)>span,
+  .date-tile small,.attention-row>span small,.recommendation>div:nth-child(2)>span,
+  .recommendation p,.summary-number span,.pipeline-stages span,.table-heading,
+  .project-cell>span>small,.owner-cell,.deadline-cell,.progress-cell>small,.demo-footnote,
+  .proposal-sections>label,.facts-note small,.editor-top>div>span,.editor-meta,
+  .editor-bottom>span,.tracker-stats article span,.tracker-stats article small,
+  .tabs button:not(.active),.submission-main>span,.calendar-week>span,.calendar-day.outside>b,
+  .agenda-row>span small,.version-modal>div:first-child small,.version-empty,
+  .version-entry>span,.version-entry>small,.calendar-empty,.profile-page-heading p,
+  .profile-section-title p,.profile-fields label>small,.profile-form-footer>span,
+  .profile-aside-title>span,.profile-completeness>p,.preview-banner>span,
+  .preview-content>span,.preview-content>div>p,.preview-privacy,.profile-side-note small,
+  .ai-search-heading>small,.ai-result-title>small,.search-plan-top small,
+  .ai-result-meta>div>span,.demo-only-note,.live-meta,.live-card-title>small,
+  .pipeline-card-main>small,.live-facts,.live-summary,.live-components span,
+  .live-components span small,.live-components em,.live-evidence li,.live-eligibility-text,
+  .studio-usage,.studio-step-title p,.studio-hint,.coverage-bar small,.requirement>p,
+  .requirement-head small,.draft-facts,.reviewer-chips small,.finding em,.finding small,
+  .requested,.evidence-note,.readiness-level small
+){color:#c6ddd1}
+
+html:not([data-dashboard-theme="dark"]) .shell :is(.live-why summary,.live-source){color:#185d3f}
+html[data-dashboard-theme="dark"] .shell :is(.live-why summary,.live-source){color:#9df2c9}
+html:not([data-dashboard-theme="dark"]) .shell .live-missing{color:#694a1e}
+html[data-dashboard-theme="dark"] .shell .live-missing{color:#ffdc9e}
+html:not([data-dashboard-theme="dark"]) .shell .eligibility-chip.needs_verification{color:#80591d}
+html:not([data-dashboard-theme="dark"]) .shell :is(input,textarea)::placeholder{color:#586a60;opacity:1}
+html:not([data-dashboard-theme="dark"]) .shell .metrics article>small.up{color:#286847}
+html[data-dashboard-theme="dark"] .shell .metrics article>small.up{color:#a8f0d3}
+html[data-dashboard-theme="dark"] .shell .tabs button.active{color:#a8f0d3}
+html[data-dashboard-theme="dark"] .shell .preview-banner{background:#1b5040}
+html[data-dashboard-theme="dark"] .shell .calendar-day.has-event{background:#153e32}
+.shell .live-why{border-color:var(--line)}
